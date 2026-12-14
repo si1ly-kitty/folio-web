@@ -1,16 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DatabaseColumn,
+  DatabaseRowTemplate,
   DatabaseSchema,
   DatabaseView,
   DatabaseViewType,
   PageRecord,
+  PageSnapshot,
   PropertyType,
   PropertyValue,
   RichDocNode,
+  SyncedBlockRecord,
   ThemeMode,
   WorkspaceData,
 } from '../types';
+import type { BulkImportResult } from '../core/bulkImporter';
+import { createSnapshotFromPage, savePageSnapshot } from '../core/historyEngine';
 import { extractWikilinkTargets, importMarkdownToPageDraft } from '../core/markdownCodec';
 import { createSeedWorkspace } from '../core/seedWorkspace';
 import {
@@ -24,20 +29,26 @@ import {
 } from '../core/nativeBridge';
 import {
   buildMarkdownMirrorMap,
+  clearEncryptedVaultEnvelope,
+  clearPlaintextWorkspaceStorage,
   collectReferencedAssetBackups,
   type DirectoryHandleLike,
   isLocalFolderSyncSupported,
+  loadEncryptedVaultEnvelope,
   loadPersistedSyncDirHandle,
   loadWorkspaceFromIndexedDb,
+  parseWorkspaceBackupImport,
   pickLocalSyncDirectory,
   pruneUnusedAssets,
   restoreAssetsFromBackup,
+  saveEncryptedVaultEnvelope,
   savePersistedSyncDirHandle,
   saveWorkspaceDeltaToIndexedDb,
   saveWorkspaceToIndexedDb,
   syncWorkspaceToDirectory,
   type WorkspaceAssetBackupEntry,
 } from '../core/storage';
+import { decryptVaultPayload, encryptVaultPayload } from '../core/vaultCrypto';
 import type { WorkspaceTemplate } from '../core/templates';
 import { collectDescendantIds, reparentOrReorderPage, type TreeDropPosition } from '../core/workspaceGraph';
 
@@ -177,6 +188,19 @@ export interface WorkspaceActionsValue {
   updateDatabaseView: (databaseId: string, viewId: string, patch: Partial<DatabaseView>) => void;
   deleteDatabaseView: (databaseId: string, viewId: string) => void;
   setActiveDatabaseView: (databaseId: string, viewId: string) => void;
+  addDatabaseTemplate: (databaseId: string, template: Omit<DatabaseRowTemplate, 'id'>) => string;
+  deleteDatabaseTemplate: (databaseId: string, templateId: string) => void;
+  addDatabaseRowFromTemplate: (databaseId: string, templateId: string) => string | null;
+  createSyncedBlock: (title?: string, initialMarkdown?: string) => string;
+  updateSyncedBlock: (syncId: string, patch: Partial<Pick<SyncedBlockRecord, 'title' | 'markdown'>>) => void;
+  openOrCreateDailyNote: (dateIso?: string) => string;
+  savePageSnapshotNow: (pageId: string, label?: string) => Promise<PageSnapshot | null>;
+  restorePageSnapshot: (pageId: string, snapshot: PageSnapshot) => void;
+  importBulkResult: (result: BulkImportResult) => void;
+  enableVaultEncryption: (passphrase: string) => Promise<void>;
+  lockVault: () => Promise<void>;
+  unlockVault: (passphrase: string) => Promise<void>;
+  disableVaultEncryption: (passphrase: string) => Promise<void>;
   setThemeMode: (mode: ThemeMode) => void;
   toggleThemeQuick: () => void;
   importWorkspaceData: (
@@ -197,6 +221,8 @@ export interface WorkspaceContextValue extends WorkspaceActionsValue {
   workspace: WorkspaceData;
   workspaceResetEpoch: number;
   isHydrating: boolean;
+  vaultEncrypted: boolean;
+  vaultLocked: boolean;
   activePage: PageRecord | null;
   sidePeekPageId: string | null;
   canGoBack: boolean;
@@ -242,6 +268,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [localSyncFolderName, setLocalSyncFolderName] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [nativePlatformInfo, setNativePlatformInfo] = useState<QtNativePlatformInfo | null>(null);
+  const [vaultEncrypted, setVaultEncrypted] = useState(false);
+  const [vaultLocked, setVaultLocked] = useState(false);
 
   const dirHandleRef = useRef<DirectoryHandleLike | null>(null);
   const nativeSyncPathRef = useRef<string | null>(null);
@@ -257,11 +285,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const flushHooksRef = useRef<Set<() => void>>(new Set());
   const undoStackRef = useRef<WorkspaceData[]>([]);
   const redoStackRef = useRef<WorkspaceData[]>([]);
+  const vaultPassphraseRef = useRef<string | null>(null);
+  const vaultLockedRef = useRef(false);
+  const lastAutoSnapshotRef = useRef<Record<string, number>>({});
 
   latestWorkspaceRef.current = workspace;
   latestNavRef.current = nav;
   sidePeekRef.current = sidePeekPageId;
   systemDarkRef.current = systemDark;
+  vaultLockedRef.current = vaultLocked;
 
   const commitWorkspace = useCallback(
     (updater: (prev: WorkspaceData) => WorkspaceData, recordUndo = false): WorkspaceData => {
@@ -316,7 +348,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const flushIncrementalPersistence = useCallback(async (): Promise<void> => {
-    if (!hydratedRef.current) return;
+    if (!hydratedRef.current || vaultLockedRef.current) return;
     // Flush child editors synchronously before reading workspace snapshot
     for (const hook of flushHooksRef.current) {
       try {
@@ -328,6 +360,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const current = latestWorkspaceRef.current;
     const prev = persistedSnapshotRef.current;
+
+    // When zero-knowledge vault encryption is active, persist encrypted envelope ONLY (no plaintext)
+    if (vaultPassphraseRef.current) {
+      if (prev === current && !needsFullReplaceRef.current) return;
+      needsFullReplaceRef.current = false;
+      const envelope = await encryptVaultPayload(JSON.stringify(current), vaultPassphraseRef.current);
+      await saveEncryptedVaultEnvelope(envelope);
+      persistedSnapshotRef.current = current;
+      return;
+    }
 
     if (!prev || needsFullReplaceRef.current) {
       needsFullReplaceRef.current = false;
@@ -354,6 +396,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!(id in current.databases)) deletedDatabaseIds.push(id);
     }
 
+    const syncedChanged = prev.syncedBlocks !== current.syncedBlocks;
     const metaChanged =
       prev.activePageId !== current.activePageId ||
       prev.themeMode !== current.themeMode ||
@@ -365,6 +408,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       deletedPageIds.length === 0 &&
       dirtyDatabases.length === 0 &&
       deletedDatabaseIds.length === 0 &&
+      !syncedChanged &&
       !metaChanged
     ) {
       return;
@@ -376,6 +420,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         deletedPageIds,
         dirtyDatabases,
         deletedDatabaseIds,
+        syncedBlocks: syncedChanged ? current.syncedBlocks : undefined,
         meta: {
           version: current.version,
           workspaceName: current.workspaceName,
@@ -402,30 +447,41 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [flushIncrementalPersistence, showToast]
   );
 
-  // Hydrate from IndexedDB on startup + restore persisted local folder handle
+  // Hydrate from IndexedDB on startup + check encrypted vault lock + restore folder handle
   useEffect(() => {
     let active = true;
-    loadWorkspaceFromIndexedDb()
-      .then((loaded) => {
-        if (!active) return;
-        if (loaded) {
-          persistedSnapshotRef.current = loaded;
-          latestWorkspaceRef.current = loaded;
-          setWorkspace(loaded);
-          setWorkspaceResetEpoch((e) => e + 1);
-          setNav({ history: loaded.activePageId ? [loaded.activePageId] : [], index: 0 });
-        } else {
-          const initial = latestWorkspaceRef.current;
-          persistedSnapshotRef.current = initial;
-          void saveWorkspaceToIndexedDb(initial);
-        }
-      })
-      .finally(() => {
-        if (active) {
-          hydratedRef.current = true;
-          setIsHydrating(false);
-        }
-      });
+    (async () => {
+      const encryptedEnvelope = await loadEncryptedVaultEnvelope();
+      if (!active) return;
+      if (encryptedEnvelope) {
+        setVaultEncrypted(true);
+        setVaultLocked(true);
+        vaultLockedRef.current = true;
+        hydratedRef.current = true;
+        setIsHydrating(false);
+        return;
+      }
+      const loaded = await loadWorkspaceFromIndexedDb();
+      if (!active) return;
+      if (loaded) {
+        persistedSnapshotRef.current = loaded;
+        latestWorkspaceRef.current = loaded;
+        setWorkspace(loaded);
+        setWorkspaceResetEpoch((e) => e + 1);
+        setNav({ history: loaded.activePageId ? [loaded.activePageId] : [], index: 0 });
+      } else {
+        const initial = latestWorkspaceRef.current;
+        persistedSnapshotRef.current = initial;
+        void saveWorkspaceToIndexedDb(initial);
+      }
+      hydratedRef.current = true;
+      setIsHydrating(false);
+    })().catch(() => {
+      if (active) {
+        hydratedRef.current = true;
+        setIsHydrating(false);
+      }
+    });
 
     if (!isQtDesktopEnvironment()) {
       void loadPersistedSyncDirHandle().then((handle) => {
@@ -1016,6 +1072,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
 
+        // Auto-save local version history snapshot at most once every 3 minutes per page
+        if (patch.content !== undefined && !vaultLockedRef.current) {
+          const nowTs = Date.now();
+          const lastSnap = lastAutoSnapshotRef.current[pageId] ?? 0;
+          if (nowTs - lastSnap >= 180_000) {
+            lastAutoSnapshotRef.current[pageId] = nowTs;
+            void savePageSnapshot(createSnapshotFromPage(existing, 'Auto snapshot'));
+          }
+        }
+
         return {
           ...prev,
           pages: nextPages,
@@ -1519,33 +1585,44 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const addDatabaseColumn = useCallback(
     (databaseId: string, name: string, type: PropertyType): string => {
       const colId = makeId('col');
-      const newCol: DatabaseColumn = {
-        id: colId,
-        name: name.trim() || 'Property',
-        type,
-        width:
-          type === 'checkbox'
-            ? 90
-            : type === 'number'
-              ? 110
-              : type === 'formula'
-                ? 150
-                : type === 'createdTime' || type === 'lastEditedTime'
-                  ? 160
-                  : 145,
-        formula: type === 'formula' ? '' : undefined,
-        options:
-          type === 'select' || type === 'multiSelect' || type === 'status'
-            ? [
-                { id: makeId('opt'), name: 'Option 1', color: 'blue' },
-                { id: makeId('opt'), name: 'Option 2', color: 'green' },
-              ]
-            : undefined,
-      };
 
       commitWorkspace((prev) => {
         const db = prev.databases[databaseId];
         if (!db) return prev;
+
+        const otherDb = Object.values(prev.databases).find((d) => d.id !== databaseId) ?? db;
+        const firstRelationCol = db.columns.find((c) => c.type === 'relation');
+
+        const newCol: DatabaseColumn = {
+          id: colId,
+          name: name.trim() || 'Property',
+          type,
+          width:
+            type === 'checkbox'
+              ? 90
+              : type === 'number' || type === 'rollup'
+                ? 110
+                : type === 'relation'
+                  ? 185
+                  : type === 'formula'
+                    ? 150
+                    : type === 'createdTime' || type === 'lastEditedTime'
+                      ? 160
+                      : 145,
+          formula: type === 'formula' ? '' : undefined,
+          relationDatabaseId: type === 'relation' ? otherDb.id : undefined,
+          rollupRelationColumnId: type === 'rollup' ? firstRelationCol?.id : undefined,
+          rollupTargetColumnId: type === 'rollup' ? 'title' : undefined,
+          rollupAggregation: type === 'rollup' ? 'count' : undefined,
+          options:
+            type === 'select' || type === 'multiSelect' || type === 'status'
+              ? [
+                  { id: makeId('opt'), name: 'Option 1', color: 'blue' },
+                  { id: makeId('opt'), name: 'Option 2', color: 'green' },
+                ]
+              : undefined,
+        };
+
         return {
           ...prev,
           databases: {
@@ -1621,6 +1698,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!db) return prev;
         const groupCol = db.columns.find((c) => c.type === 'status' || c.type === 'select');
         const dateCol = db.columns.find((c) => c.type === 'date');
+        const numCol = db.columns.find((c) => c.type === 'number');
         const defaultName =
           name ||
           (type === 'table'
@@ -1631,6 +1709,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ? 'Gallery'
             : type === 'list'
             ? 'List'
+            : type === 'timeline'
+            ? 'Timeline'
+            : type === 'chart'
+            ? 'Chart'
             : 'Calendar');
         const newView: DatabaseView = {
           id: viewId,
@@ -1639,7 +1721,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           filters: [],
           sorts: [],
           groupByColumnId: type === 'board' ? groupCol?.id : undefined,
-          dateColumnId: type === 'calendar' ? dateCol?.id : undefined,
+          dateColumnId: type === 'calendar' || type === 'timeline' ? dateCol?.id : undefined,
+          chartType: type === 'chart' ? 'bar' : undefined,
+          chartGroupByColumnId: type === 'chart' ? groupCol?.id : undefined,
+          chartMetricColumnId: type === 'chart' ? numCol?.id : undefined,
+          chartMetricAggregation: type === 'chart' ? (numCol ? 'sum' : 'count') : undefined,
           visiblePropertyIds:
             type === 'table'
               ? db.columns.map((c) => c.id)
@@ -1719,6 +1805,474 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
     },
     [commitWorkspace]
+  );
+
+  const addDatabaseTemplate = useCallback(
+    (databaseId: string, template: Omit<DatabaseRowTemplate, 'id'>): string => {
+      const tplId = makeId('tpl');
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        if (!db) return prev;
+        const nextTemplates = [...(db.templates ?? []), { ...template, id: tplId }];
+        return {
+          ...prev,
+          databases: {
+            ...prev.databases,
+            [databaseId]: { ...db, templates: nextTemplates },
+          },
+        };
+      }, true);
+      showToast(`Template "${template.name}" saved`);
+      return tplId;
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const deleteDatabaseTemplate = useCallback(
+    (databaseId: string, templateId: string) => {
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        if (!db) return prev;
+        return {
+          ...prev,
+          databases: {
+            ...prev.databases,
+            [databaseId]: {
+              ...db,
+              templates: (db.templates ?? []).filter((t) => t.id !== templateId),
+            },
+          },
+        };
+      }, true);
+    },
+    [commitWorkspace]
+  );
+
+  const addDatabaseRowFromTemplate = useCallback(
+    (databaseId: string, templateId: string): string | null => {
+      const db = latestWorkspaceRef.current.databases[databaseId];
+      const tpl = db?.templates?.find((t) => t.id === templateId);
+      if (!db || !tpl) return null;
+      const rowId = makeId('row');
+      const now = Date.now();
+      commitWorkspace((prev) => {
+        const curDb = prev.databases[databaseId];
+        if (!curDb) return prev;
+        const ownerPage = Object.values(prev.pages).find(
+          (p) => p.dbValues._linkedDatabaseId === databaseId
+        );
+        const newRow: PageRecord = {
+          id: rowId,
+          parentId: ownerPage?.id ?? prev.activePageId ?? null,
+          databaseId,
+          kind: 'page',
+          title: `New ${tpl.name}`,
+          icon: tpl.icon || '📄',
+          cover: null,
+          favorite: false,
+          locked: false,
+          fontStyle: 'default',
+          smallText: false,
+          fullWidth: false,
+          pageProperties: [],
+          dbValues: structuredClone(tpl.values),
+          content: structuredClone(tpl.content),
+          trashedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          order: curDb.rowIds.length,
+        };
+        return {
+          ...prev,
+          pages: { ...prev.pages, [rowId]: newRow },
+          databases: {
+            ...prev.databases,
+            [databaseId]: { ...curDb, rowIds: [...curDb.rowIds, rowId] },
+          },
+        };
+      }, true);
+      setSidePeekPageId(rowId);
+      showToast(`Created from "${tpl.name}"`);
+      return rowId;
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const createSyncedBlock = useCallback(
+    (title = 'Synced Block', initialMarkdown = 'Shared content synced across pages.'): string => {
+      const syncId = makeId('sync');
+      commitWorkspace((prev) => ({
+        ...prev,
+        syncedBlocks: {
+          ...(prev.syncedBlocks ?? {}),
+          [syncId]: {
+            id: syncId,
+            title,
+            markdown: initialMarkdown,
+            updatedAt: Date.now(),
+          },
+        },
+      }));
+      return syncId;
+    },
+    [commitWorkspace]
+  );
+
+  const updateSyncedBlock = useCallback(
+    (syncId: string, patch: Partial<Pick<SyncedBlockRecord, 'title' | 'markdown'>>) => {
+      commitWorkspace((prev) => {
+        const existing = prev.syncedBlocks?.[syncId] ?? {
+          id: syncId,
+          title: 'Synced Block',
+          markdown: '',
+          updatedAt: Date.now(),
+        };
+        return {
+          ...prev,
+          syncedBlocks: {
+            ...(prev.syncedBlocks ?? {}),
+            [syncId]: {
+              ...existing,
+              ...patch,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [commitWorkspace]
+  );
+
+  const openOrCreateDailyNote = useCallback(
+    (dateIso?: string): string => {
+      const targetIso =
+        dateIso ??
+        (() => {
+          const d = new Date();
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+            d.getDate()
+          ).padStart(2, '0')}`;
+        })();
+
+      let createdId = '';
+      let existed = false;
+      let carriedCount = 0;
+
+      commitWorkspace((prev) => {
+        const activePages = Object.values(prev.pages).filter(
+          (p) => p.trashedAt === null && p.databaseId === null
+        );
+        const existingNote = activePages.find(
+          (p) => p.title.trim() === targetIso
+        );
+        if (existingNote) {
+          createdId = existingNote.id;
+          existed = true;
+          return prev.activePageId === existingNote.id
+            ? prev
+            : { ...prev, activePageId: existingNote.id };
+        }
+
+        const nextPages = { ...prev.pages };
+        const now = Date.now();
+
+        // Find or create "Daily Notes" parent hub
+        let hub = activePages.find(
+          (p) => p.title.trim().toLowerCase() === 'daily notes' && p.parentId === null
+        );
+        if (!hub) {
+          const hubId = makeId('page');
+          hub = {
+            id: hubId,
+            parentId: null,
+            databaseId: null,
+            kind: 'page',
+            title: 'Daily Notes',
+            icon: '📅',
+            cover: null,
+            favorite: false,
+            locked: false,
+            fontStyle: 'default',
+            smallText: false,
+            fullWidth: false,
+            pageProperties: [],
+            dbValues: {},
+            content: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [
+                    {
+                      type: 'text',
+                      text: 'Your chronological offline daily journal. Press Ctrl+Shift+D anytime to jump straight to today.',
+                    },
+                  ],
+                },
+              ],
+            },
+            trashedAt: null,
+            createdAt: now,
+            updatedAt: now,
+            order: activePages.filter((p) => p.parentId === null).length,
+          };
+          nextPages[hubId] = hub;
+        }
+
+        // Carry over unchecked tasks from the most recent prior daily note
+        const priorNotes = Object.values(nextPages)
+          .filter(
+            (p) =>
+              p.trashedAt === null &&
+              p.parentId === hub!.id &&
+              /^\d{4}-\d{2}-\d{2}$/.test(p.title.trim()) &&
+              p.title.trim() < targetIso
+          )
+          .sort((a, b) => b.title.localeCompare(a.title));
+
+        const carriedTaskItems: RichDocNode[] = [];
+        const collectUnchecked = (node: RichDocNode | undefined): void => {
+          if (!node) return;
+          if (node.type === 'taskItem' && node.attrs?.checked !== true) {
+            carriedTaskItems.push(structuredClone(node));
+            return;
+          }
+          if (node.content) {
+            for (const c of node.content) collectUnchecked(c);
+          }
+        };
+        if (priorNotes[0]) {
+          collectUnchecked(priorNotes[0].content);
+        }
+        carriedCount = carriedTaskItems.length;
+
+        const noteId = makeId('page');
+        createdId = noteId;
+        const noteBlocks: RichDocNode[] = [
+          {
+            type: 'heading',
+            attrs: { level: 2 },
+            content: [{ type: 'text', text: 'Top Priorities' }],
+          },
+          {
+            type: 'taskList',
+            content:
+              carriedTaskItems.length > 0
+                ? carriedTaskItems
+                : [
+                    {
+                      type: 'taskItem',
+                      attrs: { checked: false },
+                      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Capture key goals for today' }] }],
+                    },
+                  ],
+          },
+          {
+            type: 'heading',
+            attrs: { level: 2 },
+            content: [{ type: 'text', text: 'Scratchpad & Notes' }],
+          },
+          { type: 'paragraph', content: [] },
+        ];
+
+        nextPages[noteId] = {
+          id: noteId,
+          parentId: hub.id,
+          databaseId: null,
+          kind: 'page',
+          title: targetIso,
+          icon: '🗓️',
+          cover: null,
+          favorite: false,
+          locked: false,
+          fontStyle: 'default',
+          smallText: false,
+          fullWidth: false,
+          pageProperties: [
+            { id: makeId('pp'), name: 'Date', type: 'date', value: targetIso },
+            { id: makeId('pp'), name: 'Tags', type: 'multiSelect', value: ['Daily Note'], color: 'blue' },
+          ],
+          dbValues: {},
+          content: { type: 'doc', content: noteBlocks },
+          trashedAt: null,
+          createdAt: now + 1,
+          updatedAt: now + 1,
+          order: priorNotes.length,
+        };
+
+        return {
+          ...prev,
+          pages: nextPages,
+          activePageId: noteId,
+        };
+      }, true);
+
+      if (createdId) {
+        setSidePeekPageId(null);
+        pushNavHistory(createdId);
+        if (!existed) {
+          showToast(
+            carriedCount > 0
+              ? `Created ${targetIso} (carried over ${carriedCount} open task${carriedCount === 1 ? '' : 's'})`
+              : `Created Daily Note ${targetIso}`
+          );
+        }
+      }
+      return createdId;
+    },
+    [commitWorkspace, pushNavHistory, showToast]
+  );
+
+  const savePageSnapshotNow = useCallback(
+    async (pageId: string, label?: string): Promise<PageSnapshot | null> => {
+      const page = latestWorkspaceRef.current.pages[pageId];
+      if (!page) return null;
+      const snap = createSnapshotFromPage(page, label ?? 'Manual snapshot');
+      await savePageSnapshot(snap);
+      lastAutoSnapshotRef.current[pageId] = Date.now();
+      showToast('Snapshot saved');
+      return snap;
+    },
+    [showToast]
+  );
+
+  const restorePageSnapshot = useCallback(
+    (pageId: string, snapshot: PageSnapshot) => {
+      commitWorkspace((prev) => {
+        const existing = prev.pages[pageId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          pages: {
+            ...prev.pages,
+            [pageId]: {
+              ...existing,
+              title: snapshot.title,
+              icon: snapshot.icon,
+              content: structuredClone(snapshot.content),
+              pageProperties: structuredClone(snapshot.pageProperties),
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      }, true);
+      setWorkspaceResetEpoch((e) => e + 1);
+      showToast('Restored page version');
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const importBulkResult = useCallback(
+    (result: BulkImportResult) => {
+      const pageCount = result.pages.length;
+      const databaseCount = result.databases.length;
+      if (pageCount === 0 && databaseCount === 0) return;
+
+      const addedPages: Record<string, PageRecord> = {};
+      for (const p of result.pages) {
+        addedPages[p.id] = p;
+      }
+      const addedDatabases: Record<string, DatabaseSchema> = {};
+      for (const d of result.databases) {
+        addedDatabases[d.id] = d;
+      }
+      const firstPageId =
+        result.pages.find((p) => p.parentId === null)?.id ?? result.pages[0]?.id ?? null;
+
+      commitWorkspace((prev) => ({
+        ...prev,
+        pages: { ...prev.pages, ...addedPages },
+        databases: { ...prev.databases, ...addedDatabases },
+        activePageId: firstPageId ?? prev.activePageId,
+      }), true);
+      if (firstPageId) {
+        setSidePeekPageId(null);
+        pushNavHistory(firstPageId);
+      }
+      showToast(
+        `Imported ${pageCount} page${pageCount === 1 ? '' : 's'}${
+          databaseCount > 0
+            ? ` and ${databaseCount} database${databaseCount === 1 ? '' : 's'}`
+            : ''
+        }`
+      );
+    },
+    [commitWorkspace, pushNavHistory, showToast]
+  );
+
+  const enableVaultEncryption = useCallback(
+    async (passphrase: string) => {
+      const current = latestWorkspaceRef.current;
+      const envelope = await encryptVaultPayload(JSON.stringify(current), passphrase);
+      await saveEncryptedVaultEnvelope(envelope);
+      await clearPlaintextWorkspaceStorage();
+      vaultPassphraseRef.current = passphrase;
+      persistedSnapshotRef.current = current;
+      setVaultEncrypted(true);
+      setVaultLocked(false);
+      vaultLockedRef.current = false;
+      showToast('Local AES-256-GCM Vault Lock enabled');
+    },
+    [showToast]
+  );
+
+  const lockVault = useCallback(async () => {
+    if (!vaultEncrypted) return;
+    if (vaultPassphraseRef.current) {
+      const current = latestWorkspaceRef.current;
+      const envelope = await encryptVaultPayload(JSON.stringify(current), vaultPassphraseRef.current);
+      await saveEncryptedVaultEnvelope(envelope);
+    }
+    await clearPlaintextWorkspaceStorage();
+    vaultPassphraseRef.current = null;
+    vaultLockedRef.current = true;
+    setVaultLocked(true);
+    setSidePeekPageId(null);
+  }, [vaultEncrypted]);
+
+  const unlockVault = useCallback(
+    async (passphrase: string) => {
+      const envelope = await loadEncryptedVaultEnvelope();
+      if (!envelope) {
+        setVaultEncrypted(false);
+        setVaultLocked(false);
+        vaultLockedRef.current = false;
+        return;
+      }
+      const plaintext = await decryptVaultPayload(envelope, passphrase);
+      const { workspace: parsed, assets } = parseWorkspaceBackupImport(plaintext);
+      await restoreAssetsFromBackup(assets);
+      vaultPassphraseRef.current = passphrase;
+      vaultLockedRef.current = false;
+      persistedSnapshotRef.current = parsed;
+      latestWorkspaceRef.current = parsed;
+      setWorkspace(parsed);
+      setWorkspaceResetEpoch((e) => e + 1);
+      setNav({ history: parsed.activePageId ? [parsed.activePageId] : [], index: 0 });
+      setVaultEncrypted(true);
+      setVaultLocked(false);
+      showToast('Vault unlocked');
+    },
+    [showToast]
+  );
+
+  const disableVaultEncryption = useCallback(
+    async (passphrase: string) => {
+      const envelope = await loadEncryptedVaultEnvelope();
+      if (envelope) {
+        // Verify passphrase before disabling encryption
+        await decryptVaultPayload(envelope, passphrase);
+      }
+      vaultPassphraseRef.current = null;
+      await clearEncryptedVaultEnvelope();
+      await saveWorkspaceToIndexedDb(latestWorkspaceRef.current);
+      persistedSnapshotRef.current = latestWorkspaceRef.current;
+      setVaultEncrypted(false);
+      setVaultLocked(false);
+      vaultLockedRef.current = false;
+      showToast('Vault Lock disabled');
+    },
+    [showToast]
   );
 
   const setThemeMode = useCallback(
@@ -1951,6 +2505,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateDatabaseView,
       deleteDatabaseView,
       setActiveDatabaseView,
+      addDatabaseTemplate,
+      deleteDatabaseTemplate,
+      addDatabaseRowFromTemplate,
+      createSyncedBlock,
+      updateSyncedBlock,
+      openOrCreateDailyNote,
+      savePageSnapshotNow,
+      restorePageSnapshot,
+      importBulkResult,
+      enableVaultEncryption,
+      lockVault,
+      unlockVault,
+      disableVaultEncryption,
       setThemeMode,
       toggleThemeQuick,
       importWorkspaceData,
@@ -1993,6 +2560,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateDatabaseView,
       deleteDatabaseView,
       setActiveDatabaseView,
+      addDatabaseTemplate,
+      deleteDatabaseTemplate,
+      addDatabaseRowFromTemplate,
+      createSyncedBlock,
+      updateSyncedBlock,
+      openOrCreateDailyNote,
+      savePageSnapshotNow,
+      restorePageSnapshot,
+      importBulkResult,
+      enableVaultEncryption,
+      lockVault,
+      unlockVault,
+      disableVaultEncryption,
       setThemeMode,
       toggleThemeQuick,
       importWorkspaceData,
@@ -2013,6 +2593,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       workspace,
       workspaceResetEpoch,
       isHydrating,
+      vaultEncrypted,
+      vaultLocked,
       activePage,
       sidePeekPageId,
       canGoBack,
@@ -2030,6 +2612,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       workspace,
       workspaceResetEpoch,
       isHydrating,
+      vaultEncrypted,
+      vaultLocked,
       activePage,
       sidePeekPageId,
       canGoBack,

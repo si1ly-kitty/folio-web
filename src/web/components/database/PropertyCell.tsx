@@ -1,8 +1,16 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, ExternalLink, Mail, Phone, Plus, X } from 'lucide-react';
-import type { DatabaseColumn, NotionColor, PropertyOption, PropertyValue } from '../../types';
+import { AlertCircle, ArrowUpRight, Check, ExternalLink, Mail, Phone, Plus, Search, X } from 'lucide-react';
+import type {
+  DatabaseColumn,
+  DatabaseSchema,
+  NotionColor,
+  PageRecord,
+  PropertyOption,
+  PropertyValue,
+} from '../../types';
 import { formatNumberForColumn, formatTimestamp } from '../../core/databaseEngine';
 import { NOTION_COLOR_ORDER, NOTION_COLORS } from '../../core/palette';
+import { PageIcon } from '../common/EmojiPicker';
 
 interface PropertyCellProps {
   column: DatabaseColumn;
@@ -12,6 +20,9 @@ interface PropertyCellProps {
   compact?: boolean;
   align?: 'left' | 'right';
   wrapText?: boolean;
+  allPages?: Record<string, PageRecord>;
+  allDatabases?: Record<string, DatabaseSchema>;
+  onOpenLinkedPage?: (pageId: string) => void;
   onChange: (nextVal: PropertyValue) => void;
   onAddOption?: (option: PropertyOption) => void;
 }
@@ -48,11 +59,15 @@ export const PropertyCell: React.FC<PropertyCellProps> = memo(({
   compact = false,
   align,
   wrapText = false,
+  allPages,
+  allDatabases,
+  onOpenLinkedPage,
   onChange,
   onAddOption,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [newOptionName, setNewOptionName] = useState('');
+  const [relationQuery, setRelationQuery] = useState('');
   const [editingNumber, setEditingNumber] = useState(false);
   const [numberDraft, setNumberDraft] = useState('');
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -125,6 +140,169 @@ export const PropertyCell: React.FC<PropertyCellProps> = memo(({
       <span className="block truncate text-[13px] text-[var(--foreground)]">
         {Array.isArray(value) ? value.join(', ') : String(value)}
       </span>
+    );
+  }
+
+  if (column.type === 'rollup') {
+    if (value === null || value === undefined || value === '') {
+      return (
+        <span className="block truncate font-mono text-[12px] text-[var(--muted-foreground)]/50">
+          —
+        </span>
+      );
+    }
+    if (typeof value === 'number') {
+      const display =
+        column.rollupAggregation === 'percentChecked'
+          ? `${value}%`
+          : formatNumberForColumn(value, column);
+      return (
+        <span
+          className={`block truncate font-mono text-[13px] tabular-nums text-[var(--foreground)] ${
+            align === 'left' || compact ? 'text-left' : 'text-right'
+          }`}
+        >
+          {display}
+        </span>
+      );
+    }
+    return (
+      <span className="block truncate text-[12.5px] text-[var(--foreground)]">
+        {Array.isArray(value) ? value.join(', ') : String(value)}
+      </span>
+    );
+  }
+
+  if (column.type === 'relation') {
+    const linkedIds = Array.isArray(value)
+      ? value.filter((v): v is string => typeof v === 'string')
+      : [];
+    const targetDb = column.relationDatabaseId
+      ? allDatabases?.[column.relationDatabaseId]
+      : undefined;
+    const candidateRows = targetDb
+      ? targetDb.rowIds
+          .map((id) => allPages?.[id])
+          .filter((p): p is PageRecord => Boolean(p && p.trashedAt === null))
+      : Object.values(allPages ?? {}).filter((p) => p.trashedAt === null && p.databaseId !== null);
+    const filteredCandidates = relationQuery.trim()
+      ? candidateRows.filter((r) =>
+          (r.title || 'Untitled').toLowerCase().includes(relationQuery.trim().toLowerCase())
+        )
+      : candidateRows;
+
+    const toggleLinkedId = (id: string) => {
+      const exists = linkedIds.includes(id);
+      const next = exists ? linkedIds.filter((x) => x !== id) : [...linkedIds, id];
+      onChange(next);
+    };
+
+    return (
+      <div className="relative" onClick={(e) => e.stopPropagation()}>
+        <div className="flex min-h-[24px] flex-wrap items-center gap-1">
+          {linkedIds.map((id) => {
+            const linked = allPages?.[id];
+            if (!linked || linked.trashedAt !== null) return null;
+            return (
+              <span
+                key={id}
+                className="inline-flex max-w-full items-center gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--sidebar-bg)] px-1.5 py-0.5 text-[11.5px] text-[var(--foreground)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenLinkedPage?.(linked.id)}
+                  className="inline-flex min-w-0 items-center gap-1 hover:text-[var(--accent)]"
+                >
+                  <PageIcon icon={linked.icon} className="h-3 w-3 shrink-0 text-xs" />
+                  <span className="max-w-[130px] truncate underline decoration-[var(--border-strong)] underline-offset-2">
+                    {linked.title || 'Untitled'}
+                  </span>
+                  <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    aria-label={`Unlink ${linked.title}`}
+                    onClick={() => toggleLinkedId(id)}
+                    className="rounded p-0.5 text-[var(--muted-foreground)] hover:text-[#D44C47]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </span>
+            );
+          })}
+          {!readOnly && (
+            <button
+              ref={triggerRef}
+              type="button"
+              onClick={() => {
+                setRelationQuery('');
+                setMenuOpen((v) => !v);
+              }}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+            >
+              {linkedIds.length === 0 ? (
+                <span>{compact ? '—' : 'Link item…'}</span>
+              ) : (
+                <Plus className="h-3 w-3" />
+              )}
+            </button>
+          )}
+          {readOnly && linkedIds.length === 0 && (
+            <span className="text-[12px] text-[var(--muted-foreground)]/55">—</span>
+          )}
+        </div>
+
+        {menuOpen && !readOnly && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+            <div
+              style={getFixedMenuStyle(triggerRef.current, 248)}
+              className="z-50 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-1.5 text-xs notion-popover"
+            >
+              <div className="mb-1.5 flex items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1">
+                <Search className="h-3 w-3 text-[var(--muted-foreground)]" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={relationQuery}
+                  onChange={(e) => setRelationQuery(e.target.value)}
+                  placeholder={`Link from ${targetDb?.title ?? 'database'}...`}
+                  className="w-full bg-transparent text-xs text-[var(--foreground)] focus:outline-none"
+                />
+              </div>
+              <div className="max-h-48 space-y-0.5 overflow-y-auto">
+                {filteredCandidates.length === 0 ? (
+                  <div className="px-2 py-3 text-center text-[11px] text-[var(--muted-foreground)]">
+                    No matching items
+                  </div>
+                ) : (
+                  filteredCandidates.map((cand) => {
+                    const isLinked = linkedIds.includes(cand.id);
+                    return (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        onClick={() => toggleLinkedId(cand.id)}
+                        className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-[var(--surface-hover)]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <PageIcon icon={cand.icon} className="h-3.5 w-3.5 shrink-0 text-xs" />
+                          <span className="truncate text-[var(--foreground)]">
+                            {cand.title || 'Untitled'}
+                          </span>
+                        </span>
+                        {isLinked && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
     );
   }
 

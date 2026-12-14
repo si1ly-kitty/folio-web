@@ -1,4 +1,4 @@
-import type { BacklinkEntry, PageRecord, SearchHit } from '../types';
+import type { BacklinkEntry, DatabaseSchema, PageRecord, RichDocNode, SearchHit } from '../types';
 import { extractPlainTextFromDoc, extractWikilinkTargets } from './markdownCodec';
 
 export interface SidebarTreeNode {
@@ -112,17 +112,112 @@ export function computeBacklinks(
   return entries.sort((a, b) => a.sourceTitle.localeCompare(b.sourceTitle));
 }
 
+export interface SearchWorkspaceOptions {
+  kind?: 'all' | 'page' | 'database';
+  favoritesOnly?: boolean;
+  tag?: string;
+  dateRange?: 'all' | 'today' | 'week' | 'month';
+}
+
+export function extractPageTags(page: PageRecord): string[] {
+  const tags = new Set<string>();
+  for (const prop of page.pageProperties) {
+    if (prop.type === 'multiSelect' && Array.isArray(prop.value)) {
+      for (const v of prop.value) {
+        if (typeof v === 'string' && v.trim()) tags.add(v.trim());
+      }
+    } else if (prop.type === 'select' && typeof prop.value === 'string' && prop.value.trim()) {
+      tags.add(prop.value.trim());
+    }
+  }
+  for (const [key, val] of Object.entries(page.dbValues)) {
+    if (key.startsWith('_')) continue;
+    if (Array.isArray(val)) {
+      for (const v of val) {
+        if (typeof v === 'string' && v.trim() && !v.startsWith('row-') && !v.startsWith('page-')) {
+          tags.add(v.trim());
+        }
+      }
+    }
+  }
+  return Array.from(tags);
+}
+
+function extractHeadings(doc: RichDocNode | undefined): string[] {
+  const headings: string[] = [];
+  const walk = (node: RichDocNode | undefined): void => {
+    if (!node) return;
+    if (node.type === 'heading') {
+      const text = extractPlainTextFromDoc(node).trim();
+      if (text) headings.push(text);
+    }
+    if (node.content) {
+      for (const child of node.content) walk(child);
+    }
+  };
+  walk(doc);
+  return headings;
+}
+
+export function fuzzySubsequenceScore(haystack: string, needle: string): number {
+  const cleanNeedle = needle.replace(/\s+/g, '').toLowerCase();
+  if (!cleanNeedle || cleanNeedle.length > haystack.length) return 0;
+  const hay = haystack.toLowerCase();
+  let hi = 0;
+  let score = 0;
+  let consecutive = 0;
+
+  for (let ni = 0; ni < cleanNeedle.length; ni += 1) {
+    const ch = cleanNeedle[ni];
+    const found = hay.indexOf(ch, hi);
+    if (found === -1) return 0;
+    if (found === hi) {
+      consecutive += 1;
+      score += 4 + consecutive * 2;
+    } else {
+      consecutive = 0;
+      const isBoundary = found === 0 || /[\s/_-]/.test(hay[found - 1]);
+      score += isBoundary ? 5 : 1;
+    }
+    hi = found + 1;
+  }
+
+  return score;
+}
+
 export function searchWorkspace(
   pages: Record<string, PageRecord>,
-  query: string
+  query: string,
+  options?: SearchWorkspaceOptions
 ): SearchHit[] {
   const q = query.trim().toLowerCase();
-  const active = Object.values(pages).filter((p) => p.trashedAt === null);
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const active = Object.values(pages).filter((p) => {
+    if (p.trashedAt !== null) return false;
+    if (options?.kind && options.kind !== 'all' && p.kind !== options.kind) return false;
+    if (options?.favoritesOnly && !p.favorite) return false;
+    if (options?.dateRange && options.dateRange !== 'all') {
+      const cutoff =
+        options.dateRange === 'today'
+          ? now - dayMs
+          : options.dateRange === 'week'
+          ? now - 7 * dayMs
+          : now - 30 * dayMs;
+      if (p.updatedAt < cutoff) return false;
+    }
+    if (options?.tag && options.tag.trim()) {
+      const tagNeedle = options.tag.trim().toLowerCase();
+      const pageTags = extractPageTags(p);
+      if (!pageTags.some((t) => t.toLowerCase() === tagNeedle)) return false;
+    }
+    return true;
+  });
 
   if (!q) {
     return active
       .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 14)
+      .slice(0, 18)
       .map((p) => {
         const crumbs = getBreadcrumbChain(pages, p.id);
         return {
@@ -135,6 +230,8 @@ export function searchWorkspace(
             .map((c) => c.title || 'Untitled')
             .join(' / '),
           snippet: extractPlainTextFromDoc(p.content).slice(0, 96),
+          tags: extractPageTags(p),
+          updatedAt: p.updatedAt,
           score: 1,
         };
       });
@@ -147,6 +244,8 @@ export function searchWorkspace(
     const titleLower = (page.title || 'Untitled').toLowerCase();
     const plainBody = extractPlainTextFromDoc(page.content);
     const bodyLower = plainBody.toLowerCase();
+    const headings = extractHeadings(page.content);
+    const tags = extractPageTags(page);
     const propText = [
       ...page.pageProperties.map((pr) => `${pr.name} ${String(pr.value ?? '')}`),
       ...Object.entries(page.dbValues)
@@ -163,7 +262,14 @@ export function searchWorkspace(
       .join(' / ');
     const combined = `${titleLower} ${breadcrumb.toLowerCase()} ${bodyLower} ${propText}`;
 
-    if (!tokens.every((tok) => combined.includes(tok))) {
+    const exactTokensMatch = tokens.every((tok) => combined.includes(tok));
+    const fuzzyTitleScore = !exactTokensMatch ? fuzzySubsequenceScore(titleLower, q) : 0;
+    const matchedHeading =
+      headings.find((h) => h.toLowerCase().includes(q)) ??
+      headings.find((h) => tokens.every((tok) => h.toLowerCase().includes(tok))) ??
+      headings.find((h) => fuzzySubsequenceScore(h, q) >= q.length * 3);
+
+    if (!exactTokensMatch && fuzzyTitleScore === 0 && !matchedHeading) {
       continue;
     }
 
@@ -172,6 +278,11 @@ export function searchWorkspace(
     else if (titleLower.startsWith(q)) score += 80;
     else if (titleLower.includes(q)) score += 50;
     else if (tokens.every((tok) => titleLower.includes(tok))) score += 40;
+    else if (fuzzyTitleScore > 0) score += Math.min(38, Math.max(12, fuzzyTitleScore));
+
+    if (matchedHeading) {
+      score += 28;
+    }
 
     let snippet = plainBody.slice(0, 110);
     const phraseIdx = bodyLower.indexOf(q);
@@ -213,11 +324,136 @@ export function searchWorkspace(
       kind: page.kind,
       breadcrumb,
       snippet,
+      matchedHeading,
+      tags,
+      updatedAt: page.updatedAt,
       score,
     });
   }
 
   return hits.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+}
+
+export type KnowledgeGraphEdgeKind = 'wikilink' | 'hierarchy' | 'relation';
+
+export interface KnowledgeGraphNode {
+  id: string;
+  title: string;
+  icon: string;
+  kind: 'page' | 'database';
+  isDatabaseRow: boolean;
+  tags: string[];
+  degree: number;
+  isOrphan: boolean;
+}
+
+export interface KnowledgeGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: KnowledgeGraphEdgeKind;
+}
+
+export interface KnowledgeGraphData {
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+  orphanIds: string[];
+  allTags: string[];
+}
+
+export function buildKnowledgeGraph(
+  pages: Record<string, PageRecord>,
+  databases: Record<string, DatabaseSchema>
+): KnowledgeGraphData {
+  const activePages = Object.values(pages).filter((p) => p.trashedAt === null);
+  const titleToId = new Map<string, string>();
+  const allTagSet = new Set<string>();
+
+  for (const p of activePages) {
+    const key = p.title.trim().toLowerCase();
+    if (key && !titleToId.has(key)) titleToId.set(key, p.id);
+    for (const tag of extractPageTags(p)) allTagSet.add(tag);
+  }
+
+  const edgeKeys = new Set<string>();
+  const edges: KnowledgeGraphEdge[] = [];
+  const linkDegree = new Map<string, number>();
+  const totalDegree = new Map<string, number>();
+
+  const addEdge = (source: string, target: string, kind: KnowledgeGraphEdgeKind) => {
+    if (!source || !target || source === target) return;
+    if (!pages[source] || pages[source].trashedAt !== null) return;
+    if (!pages[target] || pages[target].trashedAt !== null) return;
+    const key = `${source}->${target}:${kind}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({ id: key, source, target, kind });
+    totalDegree.set(source, (totalDegree.get(source) ?? 0) + 1);
+    totalDegree.set(target, (totalDegree.get(target) ?? 0) + 1);
+    if (kind === 'wikilink' || kind === 'relation') {
+      linkDegree.set(source, (linkDegree.get(source) ?? 0) + 1);
+      linkDegree.set(target, (linkDegree.get(target) ?? 0) + 1);
+    }
+  };
+
+  for (const page of activePages) {
+    // 1. Parent-child hierarchy edges
+    if (page.parentId && pages[page.parentId]?.trashedAt === null) {
+      addEdge(page.parentId, page.id, 'hierarchy');
+    }
+
+    // 2. Wikilink edges
+    const wikilinks = extractWikilinkTargets(page.content);
+    for (const link of wikilinks) {
+      const targetId =
+        (link.pageId && pages[link.pageId] ? link.pageId : '') ||
+        titleToId.get(link.title.trim().toLowerCase()) ||
+        '';
+      if (targetId) {
+        addEdge(page.id, targetId, 'wikilink');
+      }
+    }
+
+    // 3. Database relation edges
+    if (page.databaseId && databases[page.databaseId]) {
+      const schema = databases[page.databaseId];
+      for (const col of schema.columns) {
+        if (col.type !== 'relation') continue;
+        const raw = page.dbValues[col.id];
+        const linkedIds = Array.isArray(raw) ? raw : typeof raw === 'string' && raw ? [raw] : [];
+        for (const targetId of linkedIds) {
+          if (typeof targetId === 'string') {
+            addEdge(page.id, targetId, 'relation');
+          }
+        }
+      }
+    }
+  }
+
+  const orphanIds: string[] = [];
+  const nodes: KnowledgeGraphNode[] = activePages.map((page) => {
+    const degree = totalDegree.get(page.id) ?? 0;
+    const semanticDegree = linkDegree.get(page.id) ?? 0;
+    const isOrphan = !page.databaseId && semanticDegree === 0;
+    if (isOrphan) orphanIds.push(page.id);
+    return {
+      id: page.id,
+      title: page.title || 'Untitled',
+      icon: page.icon || (page.kind === 'database' ? '🗂️' : '📄'),
+      kind: page.kind,
+      isDatabaseRow: Boolean(page.databaseId),
+      tags: extractPageTags(page),
+      degree,
+      isOrphan,
+    };
+  });
+
+  return {
+    nodes,
+    edges,
+    orphanIds,
+    allTags: Array.from(allTagSet).sort((a, b) => a.localeCompare(b)),
+  };
 }
 
 export type TreeDropPosition = 'before' | 'inside' | 'after';

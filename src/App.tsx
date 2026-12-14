@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Sidebar } from './web/components/chrome/Sidebar';
 import { TopBar } from './web/components/chrome/TopBar';
+import { VaultLockScreen } from './web/components/modals/VaultLockScreen';
 import { PageView } from './web/components/page/PageView';
 import { createSeedWorkspace } from './web/core/seedWorkspace';
 import { isQtDesktopEnvironment, qtSaveWorkspaceJson } from './web/core/nativeBridge';
@@ -32,6 +33,14 @@ const KeyboardShortcutsModal = lazy(() =>
     default: m.KeyboardShortcutsModal,
   }))
 );
+const GraphViewModal = lazy(() =>
+  import('./web/components/modals/GraphViewModal').then((m) => ({ default: m.GraphViewModal }))
+);
+const VersionHistoryModal = lazy(() =>
+  import('./web/components/modals/VersionHistoryModal').then((m) => ({
+    default: m.VersionHistoryModal,
+  }))
+);
 
 const ToastBanner: React.FC = () => {
   const toast = useWorkspaceToast();
@@ -58,9 +67,14 @@ const ToastBanner: React.FC = () => {
 
 const FolioWorkspaceShell: React.FC = () => {
   const {
+    workspace,
     activePage,
+    vaultLocked,
     sidePeekPageId,
     setSidePeekPageId,
+    selectPage,
+    createPage,
+    openOrCreateDailyNote,
     goBack,
     goForward,
     toggleThemeQuick,
@@ -78,13 +92,21 @@ const FolioWorkspaceShell: React.FC = () => {
   const [trashOpen, setTrashOpen] = useState(false);
   const [localSyncOpen, setLocalSyncOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [pageScrolled, setPageScrolled] = useState(false);
+  const [openTabIds, setOpenTabIds] = useState<string[]>(() =>
+    activePage?.id ? [activePage.id] : []
+  );
+  const [splitPageId, setSplitPageId] = useState<string | null>(null);
+  const [splitRatio, setSplitRatio] = useState(50);
   const [findTrigger, setFindTrigger] = useState(0);
   const [findReplaceTrigger, setFindReplaceTrigger] = useState(0);
   const [peekFindTrigger, setPeekFindTrigger] = useState(0);
   const [peekReplaceTrigger, setPeekReplaceTrigger] = useState(0);
   const [dbSearchTrigger, setDbSearchTrigger] = useState(0);
   const peekCloseTimerRef = useRef<number | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
   const openPeek = useCallback(() => {
     if (peekCloseTimerRef.current !== null) {
@@ -108,8 +130,83 @@ const FolioWorkspaceShell: React.FC = () => {
     setPageScrolled(false);
   }, [activePage?.id]);
 
+  // Keep multi-tab list synchronized with active page & non-trashed pages
+  useEffect(() => {
+    setOpenTabIds((prev) => {
+      const valid = prev.filter((id) => {
+        const p = workspace.pages[id];
+        return Boolean(p && p.trashedAt === null);
+      });
+      if (activePage && activePage.trashedAt === null && !valid.includes(activePage.id)) {
+        return [...valid, activePage.id];
+      }
+      if (valid.length === prev.length && valid.every((id, i) => id === prev[i])) {
+        return prev;
+      }
+      return valid;
+    });
+  }, [activePage, workspace.pages]);
+
+  // Close split pane if its page was trashed or removed
+  useEffect(() => {
+    if (!splitPageId) return;
+    const p = workspace.pages[splitPageId];
+    if (!p || p.trashedAt !== null) {
+      setSplitPageId(null);
+    }
+  }, [splitPageId, workspace.pages]);
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      setOpenTabIds((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.indexOf(tabId);
+        const next = prev.filter((id) => id !== tabId);
+        if (tabId === activePage?.id && next.length > 0) {
+          const fallbackIdx = Math.max(0, idx - 1);
+          selectPage(next[fallbackIdx]);
+        }
+        return next;
+      });
+    },
+    [activePage?.id, selectPage]
+  );
+
+  const handleToggleSplitPane = useCallback(() => {
+    setSplitPageId((prev) => {
+      if (prev) return null;
+      const otherTab = openTabIds.find(
+        (id) => id !== activePage?.id && workspace.pages[id] && workspace.pages[id].trashedAt === null
+      );
+      if (otherTab) return otherTab;
+      const otherPage = Object.values(workspace.pages).find(
+        (p) => p.trashedAt === null && p.id !== activePage?.id
+      );
+      return otherPage?.id ?? activePage?.id ?? null;
+    });
+  }, [activePage?.id, openTabIds, workspace.pages]);
+
+  const startSplitResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const onMove = (ev: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setSplitRatio(Math.max(28, Math.min(72, Math.round(pct * 10) / 10)));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, []);
+
   // Global Notion & Linux/KDE desktop keyboard shortcuts
   useEffect(() => {
+    if (vaultLocked) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -118,6 +215,16 @@ const FolioWorkspaceShell: React.FC = () => {
       if (mod && !e.shiftKey && !e.altKey && (key === 'k' || key === 'p')) {
         e.preventDefault();
         setSearchOpen((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === 'd') {
+        e.preventDefault();
+        openOrCreateDailyNote();
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === 'g') {
+        e.preventDefault();
+        setGraphOpen((v) => !v);
         return;
       }
       if (mod && !e.shiftKey && !e.altKey && key === 's') {
@@ -207,6 +314,8 @@ const FolioWorkspaceShell: React.FC = () => {
         !trashOpen &&
         !localSyncOpen &&
         !shortcutsOpen &&
+        !graphOpen &&
+        !historyOpen &&
         sidePeekPageId
       ) {
         setSidePeekPageId(null);
@@ -215,6 +324,7 @@ const FolioWorkspaceShell: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    vaultLocked,
     activePage?.kind,
     sidePeekPageId,
     searchOpen,
@@ -222,7 +332,10 @@ const FolioWorkspaceShell: React.FC = () => {
     trashOpen,
     localSyncOpen,
     shortcutsOpen,
+    graphOpen,
+    historyOpen,
     setSidePeekPageId,
+    openOrCreateDailyNote,
     goBack,
     goForward,
     toggleThemeQuick,
@@ -230,6 +343,15 @@ const FolioWorkspaceShell: React.FC = () => {
     undoWorkspace,
     redoWorkspace,
   ]);
+
+  if (vaultLocked) {
+    return (
+      <>
+        <VaultLockScreen />
+        <ToastBanner />
+      </>
+    );
+  }
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--background)] text-[var(--foreground)] antialiased">
@@ -244,17 +366,26 @@ const FolioWorkspaceShell: React.FC = () => {
           setSidebarPeek(false);
         }}
         onOpenSearch={() => setSearchOpen(true)}
+        onOpenGraph={() => setGraphOpen(true)}
         onOpenTemplates={() => setTemplatesOpen(true)}
         onOpenTrash={() => setTrashOpen(true)}
         onOpenLocalSync={() => setLocalSyncOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
-      {/* Right Workspace Column: Minimal Top Bar + Unified Single-Sheet Scroll Canvas */}
+      {/* Right Workspace Column: Multi-Tab Bar + Minimal Top Bar + Single or Split-Pane Canvas */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar
           sidebarOpen={sidebarOpen}
           scrolled={pageScrolled}
+          openTabIds={openTabIds}
+          activeTabId={activePage?.id}
+          onSelectTab={selectPage}
+          onCloseTab={handleCloseTab}
+          onNewTab={() => createPage({ kind: 'page', title: '' })}
+          splitOpen={Boolean(splitPageId)}
+          onToggleSplitPane={handleToggleSplitPane}
+          onOpenHistory={() => setHistoryOpen(true)}
           onToggleSidebar={() => {
             setSidebarPeek(false);
             setSidebarOpen((v) => !v);
@@ -269,12 +400,45 @@ const FolioWorkspaceShell: React.FC = () => {
             }
           }}
         />
-        <PageView
-          findTrigger={findTrigger}
-          findReplaceTrigger={findReplaceTrigger}
-          dbSearchTrigger={dbSearchTrigger}
-          onScrollChange={setPageScrolled}
-        />
+        <div ref={splitContainerRef} className="flex min-h-0 flex-1 overflow-hidden">
+          <div
+            style={splitPageId ? { width: `${splitRatio}%` } : undefined}
+            className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+          >
+            <PageView
+              findTrigger={findTrigger}
+              findReplaceTrigger={findReplaceTrigger}
+              dbSearchTrigger={dbSearchTrigger}
+              onScrollChange={setPageScrolled}
+            />
+          </div>
+          {splitPageId && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize split pane"
+                onPointerDown={startSplitResize}
+                className="hidden w-[5px] shrink-0 cursor-col-resize border-x border-[var(--border)] bg-[var(--sidebar-bg)]/80 transition-colors hover:bg-[var(--accent)]/35 sm:block"
+              />
+              <div
+                style={{ width: `${100 - splitRatio}%` }}
+                className="hidden min-h-0 min-w-0 overflow-hidden sm:flex"
+              >
+                <PageView
+                  pageId={splitPageId}
+                  isSecondaryPane
+                  onClosePane={() => setSplitPageId(null)}
+                  onChangePanePage={(nextId) => setSplitPageId(nextId)}
+                  onPromotePane={() => {
+                    selectPage(splitPageId);
+                    setSplitPageId(null);
+                  }}
+                />
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Truly Lazy-Mounted Side-Peek & Modals */}
@@ -293,10 +457,21 @@ const FolioWorkspaceShell: React.FC = () => {
               setSidebarPeek(false);
               setSidebarOpen((v) => !v);
             }}
+            onToggleSplitPane={handleToggleSplitPane}
+            onOpenGraph={() => setGraphOpen(true)}
+            onOpenHistory={() => setHistoryOpen(true)}
             onOpenTemplates={() => setTemplatesOpen(true)}
             onOpenTrash={() => setTrashOpen(true)}
             onOpenLocalSync={() => setLocalSyncOpen(true)}
             onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        )}
+        {graphOpen && <GraphViewModal open onClose={() => setGraphOpen(false)} />}
+        {historyOpen && (
+          <VersionHistoryModal
+            open
+            page={activePage}
+            onClose={() => setHistoryOpen(false)}
           />
         )}
         {templatesOpen && <TemplatesModal open onClose={() => setTemplatesOpen(false)} />}

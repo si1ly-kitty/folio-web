@@ -26,6 +26,8 @@ export type PropertyType =
   | 'email'
   | 'phone'
   | 'formula'
+  | 'relation'
+  | 'rollup'
   | 'createdTime'
   | 'lastEditedTime';
 
@@ -45,6 +47,14 @@ export interface DatabaseColumn {
   options?: PropertyOption[];
   format?: 'number' | 'percent' | 'currency';
   formula?: string;
+  /** Target database ID when type === 'relation' */
+  relationDatabaseId?: string;
+  /** Relation column ID on this database when type === 'rollup' */
+  rollupRelationColumnId?: string;
+  /** Target column ID on the related database when type === 'rollup' */
+  rollupTargetColumnId?: string;
+  /** Aggregation applied to related values when type === 'rollup' */
+  rollupAggregation?: ColumnAggregation;
 }
 
 export type FilterOperator =
@@ -66,6 +76,12 @@ export interface DatabaseFilter {
   value: string;
 }
 
+export interface DatabaseQuickFilter {
+  id: string;
+  label: string;
+  filter: Omit<DatabaseFilter, 'id'>;
+}
+
 export interface DatabaseSort {
   id: string;
   columnId: string;
@@ -83,7 +99,16 @@ export type ColumnAggregation =
   | 'max'
   | 'percentChecked';
 
-export type DatabaseViewType = 'table' | 'board' | 'gallery' | 'list' | 'calendar';
+export type DatabaseViewType =
+  | 'table'
+  | 'board'
+  | 'gallery'
+  | 'list'
+  | 'calendar'
+  | 'timeline'
+  | 'chart';
+
+export type DatabaseChartType = 'bar' | 'donut' | 'line';
 
 export interface DatabaseView {
   id: string;
@@ -93,11 +118,26 @@ export interface DatabaseView {
   sorts: DatabaseSort[];
   groupByColumnId?: string;
   dateColumnId?: string;
+  endDateColumnId?: string;
+  chartType?: DatabaseChartType;
+  chartGroupByColumnId?: string;
+  chartMetricColumnId?: string;
+  chartMetricAggregation?: 'count' | 'sum' | 'avg';
+  quickFilters?: DatabaseQuickFilter[];
+  activeQuickFilterId?: string | null;
   visiblePropertyIds: string[];
   aggregations?: Record<string, ColumnAggregation>;
   cardCover?: 'cover' | 'content' | 'none';
   hideEmptyGroups?: boolean;
   wrapped?: boolean;
+}
+
+export interface DatabaseRowTemplate {
+  id: string;
+  name: string;
+  icon: string;
+  values: Record<string, PropertyValue>;
+  content: RichDocNode;
 }
 
 export interface DatabaseSchema {
@@ -107,6 +147,7 @@ export interface DatabaseSchema {
   views: DatabaseView[];
   activeViewId: string;
   rowIds: string[];
+  templates?: DatabaseRowTemplate[];
 }
 
 export interface PagePropertyDef {
@@ -136,6 +177,25 @@ export interface RichDocNode {
   text?: string;
 }
 
+export interface SyncedBlockRecord {
+  id: string;
+  title: string;
+  markdown: string;
+  updatedAt: number;
+}
+
+export interface PageSnapshot {
+  id: string;
+  pageId: string;
+  title: string;
+  icon: string;
+  content: RichDocNode;
+  pageProperties: PagePropertyDef[];
+  createdAt: number;
+  wordCount: number;
+  label?: string;
+}
+
 export interface PageRecord {
   id: string;
   parentId: string | null;
@@ -163,6 +223,7 @@ export interface WorkspaceData {
   workspaceName: string;
   pages: Record<string, PageRecord>;
   databases: Record<string, DatabaseSchema>;
+  syncedBlocks?: Record<string, SyncedBlockRecord>;
   activePageId: string;
   themeMode: ThemeMode;
 }
@@ -181,5 +242,8 @@ export interface SearchHit {
   kind: 'page' | 'database';
   breadcrumb: string;
   snippet: string;
+  matchedHeading?: string;
+  tags?: string[];
+  updatedAt?: number;
   score: number;
 }

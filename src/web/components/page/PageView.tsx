@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Database, FilePlus2 } from 'lucide-react';
+import { ArrowUpRight, Database, FilePlus2, X } from 'lucide-react';
 import type { RichDocNode } from '../../types';
 import { extractPlainTextFromDoc } from '../../core/markdownCodec';
 import { computeBacklinks } from '../../core/workspaceGraph';
@@ -46,6 +46,11 @@ const PageBodyFallback: React.FC = () => (
 );
 
 interface PageViewProps {
+  pageId?: string;
+  isSecondaryPane?: boolean;
+  onClosePane?: () => void;
+  onChangePanePage?: (nextId: string) => void;
+  onPromotePane?: () => void;
   findTrigger?: number;
   findReplaceTrigger?: number;
   dbSearchTrigger?: number;
@@ -53,6 +58,11 @@ interface PageViewProps {
 }
 
 export const PageView: React.FC<PageViewProps> = ({
+  pageId,
+  isSecondaryPane = false,
+  onClosePane,
+  onChangePanePage,
+  onPromotePane,
   findTrigger = 0,
   findReplaceTrigger = 0,
   dbSearchTrigger = 0,
@@ -69,14 +79,23 @@ export const PageView: React.FC<PageViewProps> = ({
     pos: 'end',
   });
 
+  const targetPage = pageId ? (workspace.pages[pageId] ?? null) : activePage;
+
+  const availablePanePages = useMemo(() => {
+    if (!isSecondaryPane) return [];
+    return Object.values(workspace.pages)
+      .filter((p) => p.trashedAt === null)
+      .sort((a, b) => (a.title || 'Untitled').localeCompare(b.title || 'Untitled'));
+  }, [isSecondaryPane, workspace.pages]);
+
   const backlinks = useMemo(
-    () => (activePage ? computeBacklinks(workspace.pages, activePage.id) : []),
-    [workspace.pages, activePage]
+    () => (targetPage ? computeBacklinks(workspace.pages, targetPage.id) : []),
+    [workspace.pages, targetPage]
   );
 
   const headings = useMemo(
-    () => (activePage?.kind === 'page' ? extractHeadingOutline(activePage.content) : []),
-    [activePage?.kind, activePage?.content]
+    () => (targetPage?.kind === 'page' ? extractHeadingOutline(targetPage.content) : []),
+    [targetPage?.kind, targetPage?.content]
   );
 
   useEffect(() => {
@@ -92,7 +111,7 @@ export const PageView: React.FC<PageViewProps> = ({
         lastScrolled = nextScrolled;
         onScrollChange?.(nextScrolled);
       }
-      if (headings.length < 2) return;
+      if (isSecondaryPane || headings.length < 2) return;
       const pm = editorContainerRef.current?.querySelector('.ProseMirror');
       if (!pm) return;
       const headingEls = pm.querySelectorAll('h1, h2, h3');
@@ -114,14 +133,14 @@ export const PageView: React.FC<PageViewProps> = ({
       main.removeEventListener('scroll', onScroll);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [isHydrating, headings.length, activePage?.id, onScrollChange]);
+  }, [isHydrating, isSecondaryPane, headings.length, targetPage?.id, onScrollChange]);
 
   const triggerFocusEditor = useCallback(
     (pos: 'start' | 'end') => {
-      if (activePage?.locked) return;
+      if (targetPage?.locked) return;
       setFocusRequest((prev) => ({ nonce: prev.nonce + 1, pos }));
     },
-    [activePage?.locked]
+    [targetPage?.locked]
   );
 
   const scrollToHeading = useCallback((headingIdx: number) => {
@@ -141,11 +160,11 @@ export const PageView: React.FC<PageViewProps> = ({
         <DatabaseSurface
           databaseId={databaseId}
           inline
-          readOnly={activePage?.locked ?? false}
+          readOnly={targetPage?.locked ?? false}
         />
       </Suspense>
     ),
-    [activePage?.locked]
+    [targetPage?.locked]
   );
 
   if (isHydrating) {
@@ -163,7 +182,7 @@ export const PageView: React.FC<PageViewProps> = ({
     );
   }
 
-  if (!activePage || activePage.trashedAt !== null) {
+  if (!targetPage || targetPage.trashedAt !== null) {
     return (
       <main className="flex flex-1 flex-col items-center justify-center bg-[var(--background)] px-6 text-center">
         <div className="max-w-sm space-y-3">
@@ -195,27 +214,86 @@ export const PageView: React.FC<PageViewProps> = ({
   }
 
   const linkedDbId =
-    activePage.kind === 'database' && typeof activePage.dbValues._linkedDatabaseId === 'string'
-      ? activePage.dbValues._linkedDatabaseId
+    targetPage.kind === 'database' && typeof targetPage.dbValues._linkedDatabaseId === 'string'
+      ? targetPage.dbValues._linkedDatabaseId
       : null;
 
-  const isWide = activePage.fullWidth || activePage.kind === 'database';
-  const columnWidthClass = isWide
-    ? 'max-w-none px-6 sm:px-[96px]'
-    : 'max-w-[788px] mx-auto px-6 sm:px-10';
+  const isWide = targetPage.fullWidth || targetPage.kind === 'database';
+  const columnWidthClass = isSecondaryPane
+    ? isWide
+      ? 'max-w-none px-5 sm:px-7'
+      : 'max-w-[740px] mx-auto px-5 sm:px-7'
+    : isWide
+      ? 'max-w-none px-6 sm:px-[96px]'
+      : 'max-w-[788px] mx-auto px-6 sm:px-10';
+
+  const ContainerTag = isSecondaryPane ? 'section' : 'main';
 
   return (
     <EditorBridgeProvider renderInlineDatabase={renderInlineDatabase}>
-      <main ref={mainRef} className="relative flex-1 overflow-y-auto bg-[var(--background)]">
+      <ContainerTag
+        ref={mainRef as React.RefObject<HTMLElement>}
+        aria-label={isSecondaryPane ? 'Secondary split pane' : undefined}
+        className="relative flex-1 min-w-0 overflow-y-auto bg-[var(--background)]"
+      >
+        {isSecondaryPane && (
+          <div
+            data-print-hide
+            className="sticky top-0 z-20 flex h-9 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sidebar-bg)]/95 px-3 backdrop-blur-sm"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="shrink-0 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                Split
+              </span>
+              <select
+                aria-label="Secondary pane page"
+                value={targetPage.id}
+                onChange={(e) => onChangePanePage?.(e.target.value)}
+                className="min-w-0 max-w-[260px] flex-1 truncate rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[12px] font-medium text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+              >
+                {availablePanePages.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title || 'Untitled'}
+                    {p.kind === 'database' ? ' (DB)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {onPromotePane && (
+                <button
+                  type="button"
+                  onClick={onPromotePane}
+                  title="Open in main pane"
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                >
+                  <ArrowUpRight className="h-3 w-3" />
+                  <span>Open in main</span>
+                </button>
+              )}
+              {onClosePane && (
+                <button
+                  type="button"
+                  aria-label="Close split pane"
+                  onClick={onClosePane}
+                  className="flex h-6 w-6 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Single-sheet unified Notion scroll: Cover -> Icon -> Title -> Properties -> Backlinks -> Body */}
         <PageHeader
-          page={activePage}
+          page={targetPage}
           backlinks={backlinks}
           onTitleEnter={() => triggerFocusEditor('start')}
         />
 
         {/* Notion Signature Right-Margin Heading Tick Outline */}
-        {headings.length >= 2 && (
+        {!isSecondaryPane && headings.length >= 2 && (
           <div
             data-print-hide
             onMouseEnter={() => setOutlineOpen(true)}
@@ -281,7 +359,7 @@ export const PageView: React.FC<PageViewProps> = ({
             <Suspense fallback={<PageBodyFallback />}>
               <DatabaseSurface
                 databaseId={linkedDbId}
-                readOnly={activePage.locked}
+                readOnly={targetPage.locked}
                 searchTrigger={dbSearchTrigger}
               />
             </Suspense>
@@ -290,28 +368,28 @@ export const PageView: React.FC<PageViewProps> = ({
           <div ref={editorContainerRef} className={`${columnWidthClass} mt-4`}>
             <Suspense fallback={<PageBodyFallback />}>
               <NotionEditor
-                key={`${activePage.id}-${workspaceResetEpoch}`}
-                pageId={activePage.id}
-                content={activePage.content}
-                readOnly={activePage.locked}
-                fontStyle={activePage.fontStyle}
-                smallText={activePage.smallText}
+                key={`${isSecondaryPane ? 'split' : 'main'}-${targetPage.id}-${workspaceResetEpoch}`}
+                pageId={targetPage.id}
+                content={targetPage.content}
+                readOnly={targetPage.locked}
+                fontStyle={targetPage.fontStyle}
+                smallText={targetPage.smallText}
                 focusTrigger={focusRequest.nonce}
                 focusPosition={focusRequest.pos}
                 findTrigger={findTrigger}
                 findReplaceTrigger={findReplaceTrigger}
-                onChange={(nextDoc) => updatePage(activePage.id, { content: nextDoc })}
+                onChange={(nextDoc) => updatePage(targetPage.id, { content: nextDoc })}
               />
             </Suspense>
             {/* Signature Notion 30vh clickable bottom breathing space */}
             <div
               role="presentation"
               onClick={() => triggerFocusEditor('end')}
-              className={`h-[30vh] w-full ${activePage.locked ? 'cursor-default' : 'cursor-text'}`}
+              className={`h-[30vh] w-full ${targetPage.locked ? 'cursor-default' : 'cursor-text'}`}
             />
           </div>
         )}
-      </main>
+      </ContainerTag>
     </EditorBridgeProvider>
   );
 };

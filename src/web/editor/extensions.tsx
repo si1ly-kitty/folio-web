@@ -11,6 +11,7 @@ import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
+import katex from 'katex';
 import {
   Bookmark,
   Check,
@@ -19,14 +20,18 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  GitBranch,
   ListTree,
   Pencil,
   Plus,
+  RefreshCw,
+  Sigma,
   Table,
   Trash2,
   Ungroup,
 } from 'lucide-react';
-import type { NotionColor } from '../types';
+import type { NotionColor, RichDocNode } from '../types';
+import { parseMermaidDiagram } from '../core/diagramEngine';
 import { NOTION_COLOR_ORDER, NOTION_COLORS } from '../core/palette';
 import { useWorkspace } from '../store/WorkspaceContext';
 import { AssetImage } from '../components/common/AssetImage';
@@ -1903,4 +1908,685 @@ export const FindHighlightExtension = Extension.create({
     ];
   },
 });
+
+// ---------------------------------------------------------------------------
+// 13. Offline LaTeX / KaTeX Math Equation Block (trust: false, DOM render)
+// ---------------------------------------------------------------------------
+const MATH_SNIPPETS = [
+  { label: 'a/b', latex: '\\frac{a}{b}' },
+  { label: '∑', latex: '\\sum_{i=1}^{n} x_i' },
+  { label: '∫', latex: '\\int_{a}^{b} f(x)\\,dx' },
+  { label: '√x', latex: '\\sqrt{x}' },
+  { label: 'α', latex: '\\alpha' },
+  { label: '⇒', latex: '\\implies' },
+];
+
+const MathBlockNodeView: React.FC<NodeViewProps> = ({ node, updateAttributes, deleteNode, editor }) => {
+  const latex = (node.attrs.latex as string) ?? '';
+  const [editing, setEditing] = useState(!latex.trim());
+  const [draft, setDraft] = useState(latex);
+  const renderHostRef = useRef<HTMLDivElement | null>(null);
+  const editable = editor.isEditable;
+
+  useEffect(() => {
+    setDraft(latex);
+  }, [latex]);
+
+  useEffect(() => {
+    const host = renderHostRef.current;
+    if (!host) return;
+    const expr = (editing ? draft : latex).trim();
+    if (!expr) {
+      host.textContent = '';
+      return;
+    }
+    try {
+      katex.render(expr, host, {
+        displayMode: true,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+        maxSize: 500,
+        maxExpand: 100,
+      });
+    } catch {
+      host.textContent = expr;
+    }
+  }, [draft, latex, editing]);
+
+  const commit = () => {
+    updateAttributes({ latex: draft });
+    if (draft.trim()) setEditing(false);
+  };
+
+  return (
+    <NodeViewWrapper className="group/math relative my-2.5" contentEditable={false}>
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--sidebar-bg)]/55 px-4 py-3 transition-colors hover:border-[var(--border-strong)]">
+        {editable && (
+          <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+            <span className="inline-flex items-center gap-1 font-medium">
+              <Sigma className="h-3 w-3" />
+              <span>KaTeX Equation</span>
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (editing) commit();
+                  else setEditing(true);
+                }}
+                className="rounded px-1.5 py-0.5 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              >
+                {editing ? 'Done' : 'Edit'}
+              </button>
+              <button
+                type="button"
+                aria-label="Delete equation"
+                onClick={deleteNode}
+                className="rounded p-0.5 hover:bg-[#FDEBEC] hover:text-[#D44C47] dark:hover:bg-[#3A2222]"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div
+          role={editable ? 'button' : undefined}
+          tabIndex={editable ? 0 : undefined}
+          onClick={() => {
+            if (editable && !editing) setEditing(true);
+          }}
+          onKeyDown={(e) => {
+            if (editable && !editing && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              setEditing(true);
+            }
+          }}
+          className={`min-h-[38px] overflow-x-auto py-1 text-center text-[var(--foreground)] ${
+            editable && !editing ? 'cursor-pointer' : ''
+          }`}
+        >
+          <div ref={renderHostRef} />
+          {!(editing ? draft : latex).trim() && (
+            <span className="text-xs italic text-[var(--muted-foreground)]">
+              Add a LaTeX equation...
+            </span>
+          )}
+        </div>
+
+        {editing && editable && (
+          <div className="mt-2.5 space-y-2 border-t border-[var(--border)] pt-2.5">
+            <div className="flex flex-wrap gap-1">
+              {MATH_SNIPPETS.map((s) => (
+                <button
+                  key={s.label}
+                  type="button"
+                  onClick={() => setDraft((prev) => `${prev}${prev ? ' ' : ''}${s.latex}`)}
+                  className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={2}
+              autoFocus
+              aria-label="LaTeX expression"
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                updateAttributes({ latex: e.target.value });
+              }}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  commit();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  commit();
+                }
+              }}
+              placeholder="E = mc^2"
+              className="w-full resize-y rounded border border-[var(--border-strong)] bg-[var(--background)] px-2.5 py-1.5 font-mono text-xs text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const MathBlockExtension = Node.create({
+  name: 'mathBlock',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      latex: { default: 'E = mc^2' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="math-block"]',
+        getAttrs: (el) => ({ latex: (el as HTMLElement).getAttribute('data-latex') || '' }),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes({ 'data-type': 'math-block', 'data-latex': HTMLAttributes.latex || '' })];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MathBlockNodeView);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 14. Offline Zero-XSS Mermaid Diagram Block (Pure React SVG)
+// ---------------------------------------------------------------------------
+const MERMAID_STARTERS: Record<'flowchart' | 'sequence' | 'mindmap', string> = {
+  flowchart: `flowchart LR
+  A[Local Edit] --> B{IndexedDB}
+  B --> C[Instant Sync]
+  B --> D[Markdown Export]`,
+  sequence: `sequenceDiagram
+  User->>Folio: Press Ctrl+K
+  Folio->>Index: Fuzzy Search
+  Index-->>User: Ranked Hits`,
+  mindmap: `mindmap
+  Folio Workspace
+    Editor
+      KaTeX Math
+      Mermaid SVG
+    Databases
+      Timeline
+      Charts`,
+};
+
+const MermaidBlockNodeView: React.FC<NodeViewProps> = ({ node, updateAttributes, deleteNode, editor }) => {
+  const code = (node.attrs.code as string) || MERMAID_STARTERS.flowchart;
+  const [editing, setEditing] = useState(false);
+  const editable = editor.isEditable;
+  const parsed = useMemo(() => parseMermaidDiagram(code), [code]);
+
+  return (
+    <NodeViewWrapper className="group/mermaid relative my-3" contentEditable={false}>
+      <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sidebar-bg)]/70 px-3 py-1.5 text-[11px] text-[var(--muted-foreground)]">
+          <div className="flex items-center gap-1.5 font-medium text-[var(--foreground)]">
+            <GitBranch className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>Mermaid Diagram</span>
+            <span className="rounded bg-[var(--background)] px-1.5 py-0.5 text-[10px] capitalize text-[var(--muted-foreground)] border border-[var(--border)]">
+              {parsed.kind}
+            </span>
+          </div>
+          {editable && (
+            <div className="flex items-center gap-1">
+              {editing && (
+                <>
+                  {(['flowchart', 'sequence', 'mindmap'] as const).map((tpl) => (
+                    <button
+                      key={tpl}
+                      type="button"
+                      onClick={() => updateAttributes({ code: MERMAID_STARTERS[tpl] })}
+                      className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10.5px] capitalize text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    >
+                      {tpl}
+                    </button>
+                  ))}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setEditing((v) => !v)}
+                className="rounded px-2 py-0.5 font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+              >
+                {editing ? 'Preview' : 'Edit code'}
+              </button>
+              <button
+                type="button"
+                aria-label="Delete diagram"
+                onClick={deleteNode}
+                className="rounded p-0.5 hover:bg-[#FDEBEC] hover:text-[#D44C47] dark:hover:bg-[#3A2222]"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Pure React SVG Diagram Renderer */}
+        <div className="overflow-x-auto p-4">
+          {parsed.kind === 'error' ? (
+            <div className="rounded bg-[#FDEBEC] px-3 py-2 text-xs text-[#D44C47] dark:bg-[#3A2222] dark:text-[#FF7369]">
+              {parsed.message}
+            </div>
+          ) : parsed.kind === 'flowchart' ? (
+            <svg
+              viewBox={`0 0 ${parsed.width} ${parsed.height}`}
+              style={{ width: Math.min(parsed.width, 740), height: 'auto' }}
+              className="mx-auto block max-w-full"
+              role="img"
+              aria-label="Flowchart diagram"
+            >
+              <defs>
+                <marker
+                  id="folio-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+                </marker>
+              </defs>
+              {parsed.edges.map((edge, idx) => {
+                const fromNode = parsed.nodes.find((n) => n.id === edge.from);
+                const toNode = parsed.nodes.find((n) => n.id === edge.to);
+                if (!fromNode || !toNode) return null;
+                const x1 =
+                  parsed.direction === 'LR'
+                    ? fromNode.x + fromNode.w
+                    : fromNode.x + fromNode.w / 2;
+                const y1 =
+                  parsed.direction === 'LR'
+                    ? fromNode.y + fromNode.h / 2
+                    : fromNode.y + fromNode.h;
+                const x2 = parsed.direction === 'LR' ? toNode.x : toNode.x + toNode.w / 2;
+                const y2 = parsed.direction === 'LR' ? toNode.y + toNode.h / 2 : toNode.y;
+                const mx = (x1 + x2) / 2;
+                const my = (y1 + y2) / 2;
+                return (
+                  <g key={`${edge.from}-${edge.to}-${idx}`}>
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke="var(--muted-foreground)"
+                      strokeWidth={1.5}
+                      strokeDasharray={edge.dashed ? '4 3' : undefined}
+                      markerEnd="url(#folio-arrow)"
+                    />
+                    {edge.label && (
+                      <text
+                        x={mx}
+                        y={my - 5}
+                        textAnchor="middle"
+                        className="fill-[var(--muted-foreground)] text-[10.5px]"
+                      >
+                        {edge.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              {parsed.nodes.map((n) => {
+                const cx = n.x + n.w / 2;
+                const cy = n.y + n.h / 2;
+                return (
+                  <g key={n.id}>
+                    {n.shape === 'diamond' ? (
+                      <polygon
+                        points={`${cx},${n.y} ${n.x + n.w},${cy} ${cx},${n.y + n.h} ${n.x},${cy}`}
+                        fill="var(--sidebar-bg)"
+                        stroke="#2383E2"
+                        strokeWidth={1.5}
+                      />
+                    ) : (
+                      <rect
+                        x={n.x}
+                        y={n.y}
+                        width={n.w}
+                        height={n.h}
+                        rx={n.shape === 'stadium' ? n.h / 2 : n.shape === 'round' ? 10 : 5}
+                        fill="var(--sidebar-bg)"
+                        stroke="var(--border-strong)"
+                        strokeWidth={1.5}
+                      />
+                    )}
+                    <text
+                      x={cx}
+                      y={cy + 4}
+                      textAnchor="middle"
+                      className="fill-[var(--foreground)] text-[12px] font-medium"
+                    >
+                      {n.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          ) : parsed.kind === 'sequence' ? (
+            <svg
+              viewBox={`0 0 ${parsed.width} ${parsed.height}`}
+              style={{ width: Math.min(parsed.width, 740), height: 'auto' }}
+              className="mx-auto block max-w-full"
+              role="img"
+              aria-label="Sequence diagram"
+            >
+              <defs>
+                <marker
+                  id="folio-seq-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#2383E2" />
+                </marker>
+              </defs>
+              {parsed.participants.map((p) => (
+                <g key={p.id}>
+                  <line
+                    x1={p.x}
+                    y1={48}
+                    x2={p.x}
+                    y2={parsed.height - 20}
+                    stroke="var(--border-strong)"
+                    strokeDasharray="4 4"
+                    strokeWidth={1.2}
+                  />
+                  <rect
+                    x={p.x - 54}
+                    y={14}
+                    width={108}
+                    height={32}
+                    rx={6}
+                    fill="var(--sidebar-bg)"
+                    stroke="var(--border-strong)"
+                    strokeWidth={1.3}
+                  />
+                  <text
+                    x={p.x}
+                    y={34}
+                    textAnchor="middle"
+                    className="fill-[var(--foreground)] text-[12px] font-medium"
+                  >
+                    {p.label}
+                  </text>
+                </g>
+              ))}
+              {parsed.messages.map((m, idx) => {
+                const fromP = parsed.participants.find((p) => p.id === m.from);
+                const toP = parsed.participants.find((p) => p.id === m.to);
+                if (!fromP || !toP) return null;
+                return (
+                  <g key={idx}>
+                    <line
+                      x1={fromP.x}
+                      y1={m.y}
+                      x2={toP.x}
+                      y2={m.y}
+                      stroke="#2383E2"
+                      strokeWidth={1.5}
+                      strokeDasharray={m.dashed ? '5 3' : undefined}
+                      markerEnd="url(#folio-seq-arrow)"
+                    />
+                    <text
+                      x={(fromP.x + toP.x) / 2}
+                      y={m.y - 6}
+                      textAnchor="middle"
+                      className="fill-[var(--foreground)] text-[11px]"
+                    >
+                      {m.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          ) : (
+            <svg
+              viewBox={`0 0 ${parsed.width} ${parsed.height}`}
+              style={{ width: Math.min(parsed.width, 740), height: 'auto' }}
+              className="mx-auto block max-w-full"
+              role="img"
+              aria-label="Mindmap diagram"
+            >
+              {parsed.nodes.map((n) => {
+                if (!n.parentId) return null;
+                const parent = parsed.nodes.find((p) => p.id === n.parentId);
+                if (!parent) return null;
+                return (
+                  <line
+                    key={`e-${n.id}`}
+                    x1={parent.x + parent.w}
+                    y1={parent.y + parent.h / 2}
+                    x2={n.x}
+                    y2={n.y + n.h / 2}
+                    stroke="var(--border-strong)"
+                    strokeWidth={1.4}
+                  />
+                );
+              })}
+              {parsed.nodes.map((n) => (
+                <g key={n.id}>
+                  <rect
+                    x={n.x}
+                    y={n.y}
+                    width={n.w}
+                    height={n.h}
+                    rx={n.depth === 0 ? 16 : 6}
+                    fill={n.depth === 0 ? '#2383E2' : 'var(--sidebar-bg)'}
+                    stroke={n.depth === 0 ? '#2383E2' : 'var(--border-strong)'}
+                    strokeWidth={1.3}
+                  />
+                  <text
+                    x={n.x + n.w / 2}
+                    y={n.y + n.h / 2 + 4}
+                    textAnchor="middle"
+                    className={`text-[11.5px] font-medium ${
+                      n.depth === 0 ? 'fill-white' : 'fill-[var(--foreground)]'
+                    }`}
+                  >
+                    {n.label}
+                  </text>
+                </g>
+              ))}
+            </svg>
+          )}
+        </div>
+
+        {editing && editable && (
+          <div className="border-t border-[var(--border)] bg-[var(--sidebar-bg)]/40 p-3">
+            <textarea
+              rows={5}
+              aria-label="Mermaid diagram code"
+              value={code}
+              onChange={(e) => updateAttributes({ code: e.target.value })}
+              className="w-full resize-y rounded border border-[var(--border-strong)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs leading-relaxed text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const MermaidBlockExtension = Node.create({
+  name: 'mermaidBlock',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      code: { default: MERMAID_STARTERS.flowchart },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="mermaid-block"]',
+        getAttrs: (el) => ({ code: (el as HTMLElement).getAttribute('data-code') || '' }),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes({ 'data-type': 'mermaid-block', 'data-code': HTMLAttributes.code || '' })];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MermaidBlockNodeView);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 15. Synced Block (Live Multi-Page Reusable Red-Bordered Block)
+// ---------------------------------------------------------------------------
+function docContainsSyncId(doc: RichDocNode | undefined, syncId: string): boolean {
+  if (!doc) return false;
+  if (doc.type === 'syncedBlock' && doc.attrs?.syncId === syncId) return true;
+  if (doc.content) {
+    for (const child of doc.content) {
+      if (docContainsSyncId(child, syncId)) return true;
+    }
+  }
+  return false;
+}
+
+const SyncedBlockNodeView: React.FC<NodeViewProps> = ({ node, updateAttributes, deleteNode, editor }) => {
+  const { workspace, updateSyncedBlock } = useWorkspace();
+  const syncId = (node.attrs.syncId as string) || '';
+  const record = syncId ? workspace.syncedBlocks?.[syncId] : undefined;
+  const allSynced = useMemo(
+    () => Object.values(workspace.syncedBlocks ?? {}),
+    [workspace.syncedBlocks]
+  );
+  const editable = editor.isEditable;
+
+  const syncedPageCount = useMemo(() => {
+    if (!syncId) return 0;
+    let count = 0;
+    for (const p of Object.values(workspace.pages)) {
+      if (p.trashedAt !== null) continue;
+      if (docContainsSyncId(p.content, syncId)) count += 1;
+    }
+    return count;
+  }, [workspace.pages, syncId]);
+
+  const title = record?.title || (node.attrs.title as string) || 'Synced Block';
+  const markdown = record?.markdown ?? '';
+
+  return (
+    <NodeViewWrapper className="my-2.5" contentEditable={false}>
+      <div className="rounded-lg border border-[#E03E3E]/45 bg-[#FDEBEC]/20 p-3 dark:bg-[#482828]/20">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1.5 font-medium text-[#D44C47] dark:text-[#FF7369]">
+            <RefreshCw className="h-3 w-3" />
+            <input
+              type="text"
+              aria-label="Synced block title"
+              disabled={!editable || !record}
+              value={title}
+              onChange={(e) => {
+                if (syncId) updateSyncedBlock(syncId, { title: e.target.value });
+                updateAttributes({ title: e.target.value });
+              }}
+              className="w-40 bg-transparent font-semibold text-[#D44C47] focus:outline-none dark:text-[#FF7369]"
+            />
+            <span className="rounded bg-[#E03E3E]/12 px-1.5 py-0.5 text-[10px] tabular-nums">
+              Synced across {Math.max(1, syncedPageCount)} {syncedPageCount === 1 ? 'page' : 'pages'}
+            </span>
+          </div>
+
+          {editable && (
+            <div className="flex items-center gap-1.5">
+              {allSynced.length > 1 && (
+                <select
+                  aria-label="Link another synced block"
+                  value={syncId}
+                  onChange={(e) => {
+                    const next = workspace.syncedBlocks?.[e.target.value];
+                    if (next) {
+                      updateAttributes({ syncId: next.id, title: next.title });
+                    }
+                  }}
+                  className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)] focus:outline-none"
+                >
+                  {allSynced.map((sb) => (
+                    <option key={sb.id} value={sb.id}>
+                      {sb.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                aria-label="Remove synced block reference"
+                onClick={deleteNode}
+                className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[#FDEBEC] hover:text-[#D44C47] dark:hover:bg-[#3A2222]"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <textarea
+          rows={Math.max(2, markdown.split('\n').length)}
+          disabled={!editable || !syncId}
+          aria-label="Synced block content"
+          value={markdown}
+          onChange={(e) => {
+            if (syncId) updateSyncedBlock(syncId, { markdown: e.target.value });
+          }}
+          placeholder="Edits here update instantaneously across every page linking this synced block..."
+          className="w-full resize-y rounded border border-transparent bg-transparent text-[13.5px] leading-relaxed text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/60 focus:border-[#E03E3E]/40 focus:bg-[var(--background)]/70 focus:px-2 focus:py-1 focus:outline-none"
+        />
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const SyncedBlockExtension = Node.create({
+  name: 'syncedBlock',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      syncId: { default: '' },
+      title: { default: 'Synced Block' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="synced-block"]',
+        getAttrs: (el) => ({
+          syncId: (el as HTMLElement).getAttribute('data-sync-id') || '',
+          title: (el as HTMLElement).getAttribute('data-title') || 'Synced Block',
+        }),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'div',
+      mergeAttributes({
+        'data-type': 'synced-block',
+        'data-sync-id': HTMLAttributes.syncId || '',
+        'data-title': HTMLAttributes.title || 'Synced Block',
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(SyncedBlockNodeView);
+  },
+});
+
 

@@ -54,6 +54,8 @@ const PEEK_PROP_TYPES: Array<{ type: PropertyType; label: string; icon: React.Re
   { type: 'email', label: 'Email', icon: <Mail className="h-3.5 w-3.5" /> },
   { type: 'phone', label: 'Phone', icon: <Phone className="h-3.5 w-3.5" /> },
   { type: 'formula', label: 'Formula', icon: <Sigma className="h-3.5 w-3.5" /> },
+  { type: 'relation', label: 'Relation', icon: <Link2 className="h-3.5 w-3.5" /> },
+  { type: 'rollup', label: 'Rollup', icon: <Sigma className="h-3.5 w-3.5" /> },
   { type: 'createdTime', label: 'Created time', icon: <Clock className="h-3.5 w-3.5" /> },
   { type: 'lastEditedTime', label: 'Last edited', icon: <Clock className="h-3.5 w-3.5" /> },
 ];
@@ -123,9 +125,18 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
     const view =
       peekDb.views.find((v) => v.id === peekDb.activeViewId) ?? peekDb.views[0] ?? null;
     if (!view) return activeRows.map((r) => r.id);
-    const filtered = applyFilters(activeRows, peekDb.columns, view.filters);
-    return applySorts(filtered, peekDb.columns, view.sorts).map((r) => r.id);
-  }, [peekDb, workspace.pages]);
+    const filtered = applyFilters(
+      activeRows,
+      peekDb.columns,
+      view.filters,
+      undefined,
+      workspace.pages,
+      workspace.databases
+    );
+    return applySorts(filtered, peekDb.columns, view.sorts, workspace.pages, workspace.databases).map(
+      (r) => r.id
+    );
+  }, [peekDb, workspace.pages, workspace.databases]);
 
   useEffect(() => {
     const el = titleRef.current;
@@ -439,7 +450,7 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
                       col.type === 'formula' ? evaluateFormulaColumn(page, col, db.columns) : null;
                     const cellValue = formulaResult
                       ? formulaResult.value
-                      : getRowCellValue(page, col, db.columns);
+                      : getRowCellValue(page, col, db.columns, workspace.pages, workspace.databases);
                     return (
                       <div key={col.id} className="flex items-center gap-3 py-1">
                         <div className="w-36 shrink-0 truncate text-[13px] text-[var(--muted-foreground)]">
@@ -452,6 +463,9 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
                             formulaError={formulaResult?.error}
                             align="left"
                             readOnly={page.locked}
+                            allPages={workspace.pages}
+                            allDatabases={workspace.databases}
+                            onOpenLinkedPage={setSidePeekPageId}
                             onChange={(next) => updateDatabaseRowValue(page.id, col.id, next)}
                             onAddOption={(opt) =>
                               updateDatabaseColumn(db.id, col.id, {

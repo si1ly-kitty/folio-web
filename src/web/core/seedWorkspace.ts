@@ -61,6 +61,22 @@ export function createSeedWorkspace(): WorkspaceData {
         },
         { id: 'due', name: 'Target Date', type: 'date', width: 130 },
         { id: 'shipped', name: 'Verified', type: 'checkbox', width: 90 },
+        {
+          id: 'refs',
+          name: 'Reading Refs',
+          type: 'relation',
+          width: 190,
+          relationDatabaseId: inlineReadingDbId,
+        },
+        {
+          id: 'refCount',
+          name: 'Refs #',
+          type: 'rollup',
+          width: 85,
+          rollupRelationColumnId: 'refs',
+          rollupTargetColumnId: 'title',
+          rollupAggregation: 'count',
+        },
       ],
       views: [
         {
@@ -69,6 +85,19 @@ export function createSeedWorkspace(): WorkspaceData {
           type: 'table',
           filters: [],
           sorts: [{ id: 'sort-1', columnId: 'status', direction: 'asc' }],
+          quickFilters: [
+            {
+              id: 'qf-high-priority',
+              label: 'High Priority',
+              filter: { columnId: 'priority', operator: 'is', value: 'High' },
+            },
+            {
+              id: 'qf-in-progress',
+              label: 'In Progress',
+              filter: { columnId: 'status', operator: 'is', value: 'In Progress' },
+            },
+          ],
+          activeQuickFilterId: null,
           visiblePropertyIds: [
             'title',
             'status',
@@ -78,12 +107,15 @@ export function createSeedWorkspace(): WorkspaceData {
             'weight',
             'due',
             'shipped',
+            'refs',
+            'refCount',
           ],
           aggregations: {
             title: 'count',
             points: 'sum',
             weight: 'sum',
             shipped: 'percentChecked',
+            refCount: 'sum',
           },
         },
         {
@@ -96,6 +128,27 @@ export function createSeedWorkspace(): WorkspaceData {
           visiblePropertyIds: ['priority', 'tags', 'points', 'due'],
         },
         {
+          id: 'view-roadmap-timeline',
+          name: 'Timeline',
+          type: 'timeline',
+          filters: [],
+          sorts: [],
+          dateColumnId: 'due',
+          visiblePropertyIds: ['status', 'priority', 'due'],
+        },
+        {
+          id: 'view-roadmap-chart',
+          name: 'Effort Chart',
+          type: 'chart',
+          filters: [],
+          sorts: [],
+          chartType: 'bar',
+          chartGroupByColumnId: 'status',
+          chartMetricColumnId: 'points',
+          chartMetricAggregation: 'sum',
+          visiblePropertyIds: ['status', 'points'],
+        },
+        {
           id: 'view-roadmap-gallery',
           name: 'Milestone Gallery',
           type: 'gallery',
@@ -103,6 +156,62 @@ export function createSeedWorkspace(): WorkspaceData {
           sorts: [],
           visiblePropertyIds: ['status', 'priority', 'due'],
           cardCover: 'cover',
+        },
+      ],
+      templates: [
+        {
+          id: 'tpl-feature-spec',
+          name: 'Feature Spec',
+          icon: '✨',
+          values: {
+            status: 'Backlog',
+            priority: 'High',
+            tags: ['Editor'],
+            points: 5,
+            shipped: false,
+          },
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Problem & Goal' }] },
+              { type: 'paragraph', content: [{ type: 'text', text: 'Describe the user pain point and measurable offline outcome.' }] },
+              { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Acceptance Checklist' }] },
+              {
+                type: 'taskList',
+                content: [
+                  { type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Works 100% offline with zero network calls' }] }] },
+                  { type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Unit tests and keyboard shortcuts verified' }] }] },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          id: 'tpl-bug-investigation',
+          name: 'Bug Investigation',
+          icon: '🐞',
+          values: {
+            status: 'In Progress',
+            priority: 'High',
+            tags: ['Databases'],
+            points: 2,
+            shipped: false,
+          },
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Reproduction Steps' }] },
+              {
+                type: 'orderedList',
+                attrs: { start: 1 },
+                content: [
+                  { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Step 1...' }] }] },
+                ],
+              },
+              { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Root Cause & Fix' }] },
+              { type: 'paragraph', content: [] },
+            ],
+          },
         },
       ],
       activeViewId: 'view-roadmap-table',
@@ -338,6 +447,10 @@ export function createSeedWorkspace(): WorkspaceData {
             ],
           },
           {
+            type: 'syncedBlock',
+            attrs: { syncId: 'sync-offline-pledge', title: 'Workspace Principles' },
+          },
+          {
             type: 'heading',
             attrs: { level: 3 },
             content: [{ type: 'text', text: 'Inline Database Example' }],
@@ -446,6 +559,10 @@ export function createSeedWorkspace(): WorkspaceData {
                 text: `interface LocalSnapshot {\n  version: number;\n  pages: Record<string, PageRecord>;\n  databases: Record<string, DatabaseSchema>;\n}`,
               },
             ],
+          },
+          {
+            type: 'syncedBlock',
+            attrs: { syncId: 'sync-offline-pledge', title: 'Workspace Principles' },
           },
         ],
       },
@@ -596,6 +713,7 @@ export function createSeedWorkspace(): WorkspaceData {
         points: 5,
         due: '2026-12-10',
         shipped: true,
+        refs: ['row-read-3'],
       },
       content: {
         type: 'doc',
@@ -642,6 +760,7 @@ export function createSeedWorkspace(): WorkspaceData {
         points: 8,
         due: '2026-12-16',
         shipped: false,
+        refs: ['row-read-2'],
       },
       content: {
         type: 'doc',
@@ -681,6 +800,7 @@ export function createSeedWorkspace(): WorkspaceData {
         points: 4,
         due: '2026-12-18',
         shipped: false,
+        refs: ['row-read-1'],
       },
       content: {
         type: 'doc',
@@ -798,6 +918,7 @@ export function createSeedWorkspace(): WorkspaceData {
         points: 6,
         due: '2026-12-29',
         shipped: false,
+        refs: ['row-read-1', 'row-read-2'],
       },
       content: {
         type: 'doc',
@@ -911,6 +1032,15 @@ export function createSeedWorkspace(): WorkspaceData {
     workspaceName: 'Folio Workspace',
     pages,
     databases,
+    syncedBlocks: {
+      'sync-offline-pledge': {
+        id: 'sync-offline-pledge',
+        title: 'Workspace Principles',
+        markdown:
+          'Local-first durability: edits sync live across every page referencing this Synced Block — zero cloud servers, zero accounts, zero AI prompts.',
+        updatedAt: now - 30 * 60 * 1000,
+      },
+    },
     activePageId: 'page-welcome',
     themeMode: 'auto',
   };

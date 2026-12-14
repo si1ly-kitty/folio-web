@@ -24,6 +24,7 @@ import {
   Copy,
   Eraser,
   FileText,
+  GitBranch,
   GripVertical,
   Heading1,
   Heading2,
@@ -39,8 +40,10 @@ import {
   Palette,
   Plus,
   Quote,
+  RefreshCw,
   Replace,
   Search,
+  Sigma,
   Strikethrough,
   Table,
   Table2,
@@ -66,9 +69,12 @@ import {
   findHighlightPluginKey,
   InlineDatabaseExtension,
   KeyboardErgonomicsExtension,
+  MathBlockExtension,
+  MermaidBlockExtension,
   NotionCodeBlockExtension,
   NotionImageExtension,
   SimpleTableExtension,
+  SyncedBlockExtension,
   TableOfContentsExtension,
   ToggleExtension,
   WikilinkExtension,
@@ -121,7 +127,8 @@ interface SlashCommandItem {
     editor: Editor,
     triggerImageUpload: () => void,
     createDb: () => void,
-    createSubPage: () => void
+    createSubPage: () => void,
+    insertSynced: () => void
   ) => void;
 }
 
@@ -153,6 +160,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
   const {
     createInlineDatabase,
     createPage,
+    createSyncedBlock,
     selectPage,
     getAllActivePages,
     registerFlushHook,
@@ -419,6 +427,52 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
             .run(),
       },
       {
+        id: 'math-equation',
+        category: 'Media & Embeds',
+        label: 'Equation (KaTeX)',
+        description: 'Offline LaTeX math block rendered with KaTeX',
+        shortcut: '$$',
+        keywords: ['math', 'equation', 'latex', 'katex', 'formula', 'tex'],
+        icon: <Sigma className="h-4 w-4" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'mathBlock',
+              attrs: { latex: '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}' },
+            })
+            .run(),
+      },
+      {
+        id: 'mermaid-diagram',
+        category: 'Media & Embeds',
+        label: 'Diagram (Mermaid)',
+        description: 'Offline Flowchart, Sequence, or Mindmap SVG',
+        keywords: ['mermaid', 'diagram', 'flowchart', 'sequence', 'mindmap', 'chart', 'graph'],
+        icon: <GitBranch className="h-4 w-4" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'mermaidBlock',
+              attrs: {
+                code: 'flowchart LR\n  A[Local Edit] --> B{IndexedDB}\n  B --> C[Instant Sync]\n  B --> D[Markdown Export]',
+              },
+            })
+            .run(),
+      },
+      {
+        id: 'synced-block',
+        category: 'Layout',
+        label: 'Synced block',
+        description: 'Reusable block synced live across pages',
+        keywords: ['synced', 'sync', 'reuse', 'shared', 'mirror', 'transclude'],
+        icon: <RefreshCw className="h-4 w-4 text-[#D44C47]" />,
+        run: (_ed, _upload, _createDb, _createSubPage, insertSynced) => insertSynced(),
+      },
+      {
         id: 'simple-table',
         category: 'Database',
         label: 'Simple table',
@@ -601,6 +655,9 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
       SimpleTableExtension,
       BookmarkExtension,
       TableOfContentsExtension,
+      MathBlockExtension,
+      MermaidBlockExtension,
+      SyncedBlockExtension,
       ColumnExtension,
       ColumnListExtension,
       FindHighlightExtension,
@@ -1170,9 +1227,32 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         selectPage(newId);
       };
 
-      item.run(editor, triggerUpload, createDb, createSubPage);
+      const insertSynced = () => {
+        const syncId = createSyncedBlock(
+          'Synced Note',
+          'Edits in this synced block update live across every page that links it.'
+        );
+        editor
+          .chain()
+          .focus()
+          .insertContent({
+            type: 'syncedBlock',
+            attrs: { syncId, title: 'Synced Note' },
+          })
+          .run();
+      };
+
+      item.run(editor, triggerUpload, createDb, createSubPage, insertSynced);
     },
-    [editor, slashState.from, slashState.to, createInlineDatabase, createPage, selectPage]
+    [
+      editor,
+      slashState.from,
+      slashState.to,
+      createInlineDatabase,
+      createPage,
+      createSyncedBlock,
+      selectPage,
+    ]
   );
 
   const insertWikilink = useCallback(

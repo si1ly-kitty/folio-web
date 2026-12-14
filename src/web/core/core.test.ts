@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import {
   applyFilters,
   applySorts,
+  computeChartSeries,
   computeColumnAggregation,
+  computeTimelineItems,
   exportDatabaseRowsToCsv,
   formatPropertyValue,
   getAllowedOperatorsForType,
@@ -12,7 +14,13 @@ import {
   groupRowsByColumn,
   parseCsvText,
 } from './databaseEngine';
+import {
+  buildBulkImportFromEntries,
+  cleanNotionExportTitle,
+} from './bulkImporter';
+import { parseMermaidDiagram } from './diagramEngine';
 import { evaluateFormulaColumn, evaluateFormulaExpression } from './formulaEngine';
+import { computeLineDiff, createSnapshotFromPage } from './historyEngine';
 import {
   countWordsInDoc,
   exportPageToMarkdown,
@@ -28,9 +36,16 @@ import {
   parseWorkspaceBackupImport,
 } from './storage';
 import {
+  decryptVaultPayload,
+  encryptVaultPayload,
+  isEncryptedVaultEnvelope,
+} from './vaultCrypto';
+import {
+  buildKnowledgeGraph,
   buildSidebarTree,
   collectDescendantIds,
   computeBacklinks,
+  fuzzySubsequenceScore,
   getBreadcrumbChain,
   reparentOrReorderPage,
   searchWorkspace,
@@ -796,6 +811,216 @@ test('groupRowsByColumn groups rows by checkbox and status with hideEmptyGroups 
   assert.equal(nonEmptyCheck.length, 1);
   assert.equal(nonEmptyCheck[0].label, 'Unchecked');
 });
+
+test('databaseEngine evaluates Relation & Rollup columns, Chart series, and Timeline Gantt items', () => {
+  const ws = createSeedWorkspace();
+  const db = ws.databases['db-product-roadmap'];
+  assert.ok(db);
+  const rows = db.rowIds.map((id) => ws.pages[id]).filter(Boolean);
+
+  const relCol = db.columns.find((c) => c.type === 'relation');
+  const rollupCol = db.columns.find((c) => c.type === 'rollup');
+  assert.ok(relCol, 'Product Roadmap includes a Relation column');
+  assert.ok(rollupCol, 'Product Roadmap includes a Rollup column');
+
+  const firstRow = rows[0];
+  const relVal = getRowCellValue(firstRow, relCol!, db.columns, ws.pages, ws.databases);
+  assert.ok(Array.isArray(relVal) && relVal.length >= 1, 'First roadmap row links to a milestone');
+
+  const rollupVal = getRowCellValue(firstRow, rollupCol!, db.columns, ws.pages, ws.databases);
+  assert.ok(rollupVal !== null && rollupVal !== '', 'Rollup evaluates linked milestone value');
+
+  const statusCol = db.columns.find((c) => c.id === 'status');
+  const pointsCol = db.columns.find((c) => c.id === 'points');
+  const chartCount = computeChartSeries(rows, statusCol, undefined, 'count', db.columns, ws.pages, ws.databases);
+  assert.ok(chartCount.length >= 3);
+  assert.equal(
+    chartCount.reduce((acc, d) => acc + d.value, 0),
+    rows.length
+  );
+
+  const chartSum = computeChartSeries(rows, statusCol, pointsCol, 'sum', db.columns, ws.pages, ws.databases);
+  assert.equal(
+    chartSum.reduce((acc, d) => acc + d.value, 0),
+    28
+  );
+
+  const dueCol = db.columns.find((c) => c.id === 'due');
+  const timeline = computeTimelineItems(rows, dueCol, undefined, db.columns);
+  assert.equal(timeline.items.length, rows.length);
+  assert.ok(timeline.totalDays >= 7);
+  assert.ok(timeline.items.every((it) => it.endMs >= it.startMs));
+
+  const csv = exportDatabaseRowsToCsv(db, rows, undefined, ws.pages, ws.databases);
+  assert.ok(csv.includes(relCol!.name));
+  assert.ok(csv.includes(rollupCol!.name));
+});
+
+test('diagramEngine safely parses flowchart, sequence, mindmap, and invalid Mermaid diagrams', () => {
+  const flow = parseMermaidDiagram(`flowchart LR\n  A[Local DB] --> B{AES-256}\n  B -->|Unlock| C((Workspace))`);
+  assert.equal(flow.kind, 'flowchart');
+  if (flow.kind === 'flowchart') {
+    assert.equal(flow.direction, 'LR');
+    assert.equal(flow.nodes.length, 3);
+    assert.equal(flow.nodes[2].label, 'Workspace');
+    assert.equal(flow.edges.length, 2);
+    assert.equal(flow.edges[1].label, 'Unlock');
+  }
+
+  const seq = parseMermaidDiagram(`sequenceDiagram\n  User->>Folio: Save Note\n  Folio-->>IndexedDB: Commit`);
+  assert.equal(seq.kind, 'sequence');
+  if (seq.kind === 'sequence') {
+    assert.equal(seq.participants.length, 3);
+    assert.equal(seq.messages.length, 2);
+    assert.equal(seq.messages[1].dashed, true);
+  }
+
+  const mind = parseMermaidDiagram(`mindmap\n  root((Folio))\n    Editor\n      KaTeX\n    Databases`);
+  assert.equal(mind.kind, 'mindmap');
+  if (mind.kind === 'mindmap') {
+    assert.ok(mind.nodes.length >= 4);
+  }
+
+  const empty = parseMermaidDiagram('   ');
+  assert.equal(empty.kind, 'error');
+});
+
+test('vaultCrypto encrypts and decrypts payloads with PBKDF2-SHA256 + AES-256-GCM and rejects bad passphrases', async () => {
+  const sample = JSON.stringify({ secret: 'offline-folio-note', count: 42 });
+  const envelope = await encryptVaultPayload(sample, 'correct-horse-battery');
+  assert.equal(isEncryptedVaultEnvelope(envelope), true);
+  assert.equal(envelope.format, 'folio-encrypted-v1');
+  assert.equal(envelope.kdf, 'PBKDF2-SHA256');
+  assert.ok(envelope.iterations >= 250000);
+
+  const decrypted = await decryptVaultPayload(envelope, 'correct-horse-battery');
+  assert.equal(decrypted, sample);
+
+  await assert.rejects(() => decryptVaultPayload(envelope, 'wrong-passphrase'));
+  await assert.rejects(() => encryptVaultPayload(sample, '123'));
+  assert.equal(isEncryptedVaultEnvelope({ format: 'bad' }), false);
+});
+
+test('historyEngine computes line diffs and builds page snapshots cleanly', () => {
+  const diff = computeLineDiff('alpha\nbeta\ngamma', 'alpha\nbeta-edited\ngamma\ndelta');
+  assert.ok(diff.some((d) => d.kind === 'same' && d.text === 'alpha'));
+  assert.ok(diff.some((d) => d.kind === 'removed' && d.text === 'beta'));
+  assert.ok(diff.some((d) => d.kind === 'added' && d.text === 'beta-edited'));
+  assert.ok(diff.some((d) => d.kind === 'added' && d.text === 'delta'));
+
+  const ws = createSeedWorkspace();
+  const snap = createSnapshotFromPage(ws.pages['page-welcome'], 'Pre-release');
+  assert.equal(snap.pageId, 'page-welcome');
+  assert.equal(snap.label, 'Pre-release');
+  assert.ok(snap.wordCount > 0);
+  assert.equal(snap.title, 'Welcome to Folio');
+  assert.equal(snap.content.type, 'doc');
+});
+
+test('bulkImporter strips Notion UUIDs, preserves folders, converts CSVs to databases, resolves wikilinks, and skips traversal paths', () => {
+  assert.equal(
+    cleanNotionExportTitle('Engineering Notes 0123456789abcdef0123456789abcdef.md'),
+    'Engineering Notes'
+  );
+  assert.equal(cleanNotionExportTitle('Daily_Plan.md'), 'Daily_Plan');
+
+  const result = buildBulkImportFromEntries(
+    [
+      {
+        path: 'Export/Projects/Roadmap 0123456789abcdef0123456789abcdef.md',
+        text: '# Roadmap\n\nSee [[Architecture]] for details.',
+      },
+      {
+        path: 'Export/Projects/Architecture.md',
+        text: '# Architecture\n\nOffline first.',
+      },
+      {
+        path: 'Export/Tasks.csv',
+        text: 'Name,Status,Points\nShip v2,Done,5\nWrite docs,In Progress,3',
+      },
+      {
+        path: '../evil/escape.md',
+        text: '# Should be skipped',
+      },
+    ],
+    'Test Export'
+  );
+
+  assert.equal(result.skippedCount, 1);
+  assert.ok(result.databases.length === 1, 'CSV converted into a DatabaseSchema');
+  const importedRoadmap = result.pages.find((p) => p.title === 'Roadmap');
+  const importedArch = result.pages.find((p) => p.title === 'Architecture');
+  assert.ok(importedRoadmap && importedArch);
+  const links = extractWikilinkTargets(importedRoadmap!.content);
+  assert.equal(links.length, 1);
+  assert.equal(links[0].pageId, importedArch!.id);
+});
+
+test('workspaceGraph supports fuzzy search with filters, heading matches, and Knowledge Graph edge building', () => {
+  const ws = createSeedWorkspace();
+  assert.ok(fuzzySubsequenceScore('Local Storage Architecture', 'lsa') > 0);
+  assert.equal(fuzzySubsequenceScore('Welcome', 'zzz'), 0);
+
+  const fuzzyHits = searchWorkspace(ws.pages, 'wlcfl');
+  assert.ok(fuzzyHits.some((h) => h.pageId === 'page-welcome'));
+
+  const dbOnly = searchWorkspace(ws.pages, '', { kind: 'database' });
+  assert.ok(dbOnly.length >= 1);
+  assert.ok(dbOnly.every((h) => h.kind === 'database'));
+
+  const favOnly = searchWorkspace(ws.pages, '', { favoritesOnly: true });
+  assert.ok(favOnly.length >= 1);
+  assert.ok(favOnly.every((h) => ws.pages[h.pageId].favorite));
+
+  const graph = buildKnowledgeGraph(ws.pages, ws.databases);
+  assert.ok(graph.nodes.length >= 6);
+  assert.ok(graph.edges.some((e) => e.kind === 'wikilink'));
+  assert.ok(graph.edges.some((e) => e.kind === 'hierarchy'));
+  assert.ok(graph.edges.some((e) => e.kind === 'relation'));
+});
+
+test('markdownCodec round-trips mathBlock, mermaidBlock, and syncedBlock cleanly', () => {
+  const ws = createSeedWorkspace();
+  const base = ws.pages['page-welcome'];
+  const pageWithBlocks = {
+    ...base,
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'mathBlock',
+          attrs: { latex: 'E = mc^2' },
+        },
+        {
+          type: 'mermaidBlock',
+          attrs: { code: 'flowchart LR\n  A[Start] --> B[End]' },
+        },
+        {
+          type: 'syncedBlock',
+          attrs: { syncId: 'sync-test-1', title: 'Shared Banner' },
+        },
+      ],
+    },
+  };
+
+  const md = exportPageToMarkdown(pageWithBlocks);
+  assert.ok(md.includes('$$'));
+  assert.ok(md.includes('E = mc^2'));
+  assert.ok(md.includes('```mermaid'));
+  assert.ok(md.includes('<!-- synced-block:'));
+
+  const imported = importMarkdownToPageDraft(md, 'Blocks');
+  const nodes = imported.content.content ?? [];
+  const math = nodes.find((n) => n.type === 'mathBlock');
+  const mermaid = nodes.find((n) => n.type === 'mermaidBlock');
+  const synced = nodes.find((n) => n.type === 'syncedBlock');
+
+  assert.equal(math?.attrs?.latex, 'E = mc^2');
+  assert.ok(String(mermaid?.attrs?.code ?? '').includes('A[Start] --> B[End]'));
+  assert.equal(synced?.attrs?.syncId, 'sync-test-1');
+  assert.equal(synced?.attrs?.title, 'Shared Banner');
+});
+
 
 
 

@@ -1,4 +1,12 @@
-import type { DatabaseSchema, PageRecord, RichDocNode, ThemeMode, WorkspaceData } from '../types';
+import type {
+  DatabaseSchema,
+  PageRecord,
+  RichDocNode,
+  SyncedBlockRecord,
+  ThemeMode,
+  WorkspaceData,
+} from '../types';
+import type { EncryptedVaultEnvelope } from './vaultCrypto';
 import { exportPageToMarkdown } from './markdownCodec';
 import {
   isQtDesktopEnvironment,
@@ -20,6 +28,9 @@ const ASSETS_STORE = 'assets';
 const META_STORE = 'meta';
 const LEGACY_RECORD_KEY = 'primary_workspace';
 const LS_FALLBACK_KEY = 'folio_offline_workspace_v1';
+const LS_ENCRYPTED_VAULT_KEY = 'folio_encrypted_vault_v1';
+const ENCRYPTED_VAULT_META_KEY = 'encrypted_vault';
+const SYNCED_BLOCKS_META_KEY = 'synced_blocks';
 const SYNC_HANDLE_KEY = 'sync_dir_handle';
 const SYNC_MANIFEST_FILE = '.folio-sync-manifest.json';
 
@@ -37,6 +48,7 @@ export interface DirtyWorkspaceDelta {
   deletedPageIds: string[];
   dirtyDatabases: DatabaseSchema[];
   deletedDatabaseIds: string[];
+  syncedBlocks?: Record<string, SyncedBlockRecord>;
   meta: WorkspaceMetaRecord;
 }
 
@@ -141,10 +153,13 @@ export async function loadWorkspaceFromIndexedDb(): Promise<WorkspaceData | null
 
     // 1. Read from v2 multi-store schema first
     const tx = db.transaction([PAGES_STORE, DATABASES_STORE, META_STORE], 'readonly');
-    const [pagesArr, dbsArr, meta] = await Promise.all([
+    const [pagesArr, dbsArr, meta, syncedBlocks] = await Promise.all([
       idbReq<PageRecord[]>(tx.objectStore(PAGES_STORE).getAll()),
       idbReq<DatabaseSchema[]>(tx.objectStore(DATABASES_STORE).getAll()),
       idbReq<WorkspaceMetaRecord | undefined>(tx.objectStore(META_STORE).get('workspace')),
+      idbReq<Record<string, SyncedBlockRecord> | undefined>(
+        tx.objectStore(META_STORE).get(SYNCED_BLOCKS_META_KEY)
+      ),
     ]);
 
     if (meta) {
@@ -162,6 +177,7 @@ export async function loadWorkspaceFromIndexedDb(): Promise<WorkspaceData | null
         themeMode: meta.themeMode ?? 'auto',
         pages,
         databases,
+        syncedBlocks: syncedBlocks ?? {},
       };
     }
 
@@ -225,6 +241,9 @@ export async function saveWorkspaceToIndexedDb(workspace: WorkspaceData): Promis
       themeMode: workspace.themeMode,
     };
     metaStore.put(meta, 'workspace');
+    if (workspace.syncedBlocks) {
+      metaStore.put(workspace.syncedBlocks, SYNCED_BLOCKS_META_KEY);
+    }
 
     await txComplete(tx);
   } catch {
@@ -256,6 +275,9 @@ export async function saveWorkspaceDeltaToIndexedDb(
           for (const schema of delta.dirtyDatabases) tx.objectStore(DATABASES_STORE).put(schema);
           for (const delDbId of delta.deletedDatabaseIds) tx.objectStore(DATABASES_STORE).delete(delDbId);
           tx.objectStore(META_STORE).put(delta.meta, 'workspace');
+          if (delta.syncedBlocks) {
+            tx.objectStore(META_STORE).put(delta.syncedBlocks, SYNCED_BLOCKS_META_KEY);
+          }
           return txComplete(tx);
         })
         .catch(() => {});
@@ -282,6 +304,9 @@ export async function saveWorkspaceDeltaToIndexedDb(
       dbStore.delete(delDbId);
     }
     metaStore.put(delta.meta, 'workspace');
+    if (delta.syncedBlocks) {
+      metaStore.put(delta.syncedBlocks, SYNCED_BLOCKS_META_KEY);
+    }
 
     await txComplete(tx);
     return true;
@@ -295,6 +320,83 @@ export async function saveWorkspaceDeltaToIndexedDb(
       }
     }
     return false;
+  }
+}
+
+export async function saveEncryptedVaultEnvelope(envelope: EncryptedVaultEnvelope): Promise<void> {
+  try {
+    const db = await openIndexedDb();
+    const tx = db.transaction(META_STORE, 'readwrite');
+    tx.objectStore(META_STORE).put(envelope, ENCRYPTED_VAULT_META_KEY);
+    await txComplete(tx);
+  } catch {
+    // Fall back to localStorage below
+  }
+  try {
+    localStorage.setItem(LS_ENCRYPTED_VAULT_KEY, JSON.stringify(envelope));
+  } catch {
+    // Quota error ignored
+  }
+}
+
+export async function loadEncryptedVaultEnvelope(): Promise<EncryptedVaultEnvelope | null> {
+  try {
+    const db = await openIndexedDb();
+    const tx = db.transaction(META_STORE, 'readonly');
+    const env = await idbReq<EncryptedVaultEnvelope | undefined>(
+      tx.objectStore(META_STORE).get(ENCRYPTED_VAULT_META_KEY)
+    );
+    if (env && env.format === 'folio-encrypted-v1' && env.ciphertext) {
+      return env;
+    }
+  } catch {
+    // Fall back to localStorage
+  }
+  try {
+    const raw = localStorage.getItem(LS_ENCRYPTED_VAULT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as EncryptedVaultEnvelope;
+    if (parsed && parsed.format === 'folio-encrypted-v1' && parsed.ciphertext) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function clearEncryptedVaultEnvelope(): Promise<void> {
+  try {
+    const db = await openIndexedDb();
+    const tx = db.transaction(META_STORE, 'readwrite');
+    tx.objectStore(META_STORE).delete(ENCRYPTED_VAULT_META_KEY);
+    await txComplete(tx);
+  } catch {
+    // Ignore
+  }
+  try {
+    localStorage.removeItem(LS_ENCRYPTED_VAULT_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function clearPlaintextWorkspaceStorage(): Promise<void> {
+  try {
+    const db = await openIndexedDb();
+    const tx = db.transaction([PAGES_STORE, DATABASES_STORE, META_STORE], 'readwrite');
+    tx.objectStore(PAGES_STORE).clear();
+    tx.objectStore(DATABASES_STORE).clear();
+    tx.objectStore(META_STORE).delete('workspace');
+    tx.objectStore(META_STORE).delete(SYNCED_BLOCKS_META_KEY);
+    await txComplete(tx);
+  } catch {
+    // Ignore
+  }
+  try {
+    localStorage.removeItem(LS_FALLBACK_KEY);
+  } catch {
+    // Ignore
   }
 }
 
@@ -942,7 +1044,21 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
       views: Array.isArray(rawDb.views) ? rawDb.views : [],
       activeViewId: typeof rawDb.activeViewId === 'string' ? rawDb.activeViewId : '',
       rowIds: Array.isArray(rawDb.rowIds) ? rawDb.rowIds : [],
+      templates: Array.isArray(rawDb.templates) ? rawDb.templates : undefined,
     };
+  }
+
+  const normalizedSyncedBlocks: Record<string, SyncedBlockRecord> = {};
+  if (isPlainRecord(parsed.syncedBlocks)) {
+    for (const [id, rawSync] of Object.entries(parsed.syncedBlocks)) {
+      if (!isPlainRecord(rawSync) || typeof rawSync.markdown !== 'string') continue;
+      normalizedSyncedBlocks[id] = {
+        id: typeof rawSync.id === 'string' ? rawSync.id : id,
+        title: typeof rawSync.title === 'string' ? rawSync.title : 'Synced Block',
+        markdown: rawSync.markdown,
+        updatedAt: typeof rawSync.updatedAt === 'number' ? rawSync.updatedAt : Date.now(),
+      };
+    }
   }
 
   const workspace: WorkspaceData = {
@@ -953,6 +1069,7 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
         : 'Folio Workspace',
     pages: normalizedPages,
     databases: normalizedDatabases,
+    syncedBlocks: normalizedSyncedBlocks,
     activePageId:
       typeof parsed.activePageId === 'string' && normalizedPages[parsed.activePageId]
         ? parsed.activePageId

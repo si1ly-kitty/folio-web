@@ -1,18 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CalendarDays,
+  Columns2,
   Copy,
   CornerDownLeft,
   Database,
   Download,
   FilePlus2,
   FolderSync,
+  Hash,
+  History,
   Keyboard,
   LayoutTemplate,
   Lock,
   Maximize2,
   Moon,
+  Network,
   PanelLeft,
   Search,
+  Star,
   Sun,
   Table2,
   Trash2,
@@ -22,7 +28,7 @@ import {
 } from 'lucide-react';
 import { exportPageToMarkdown } from '../../core/markdownCodec';
 import { triggerFileDownload } from '../../core/storage';
-import { searchWorkspace } from '../../core/workspaceGraph';
+import { extractPageTags, searchWorkspace, type SearchWorkspaceOptions } from '../../core/workspaceGraph';
 import { useWorkspace } from '../../store/WorkspaceContext';
 import { PageIcon } from '../common/EmojiPicker';
 import { ModalDialog } from '../common/ModalDialog';
@@ -31,6 +37,9 @@ interface QuickSwitcherModalProps {
   open: boolean;
   onClose: () => void;
   onToggleSidebar?: () => void;
+  onToggleSplitPane?: () => void;
+  onOpenGraph?: () => void;
+  onOpenHistory?: () => void;
   onOpenTemplates?: () => void;
   onOpenTrash?: () => void;
   onOpenLocalSync?: () => void;
@@ -77,6 +86,9 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
   open,
   onClose,
   onToggleSidebar,
+  onToggleSplitPane,
+  onOpenGraph,
+  onOpenHistory,
   onOpenTemplates,
   onOpenTrash,
   onOpenLocalSync,
@@ -89,6 +101,7 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
     createPage,
     updatePage,
     duplicatePage,
+    openOrCreateDailyNote,
     toggleThemeQuick,
     showToast,
   } = useWorkspace();
@@ -99,6 +112,10 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
       document.documentElement.classList.contains('dark'));
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [kindFilter, setKindFilter] = useState<'all' | 'page' | 'database'>('all');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [updatedWithin, setUpdatedWithin] = useState<'all' | 'today' | 'week'>('all');
+  const [tagFilter, setTagFilter] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
   const activeOptionRef = useRef<HTMLButtonElement | null>(null);
 
@@ -106,13 +123,51 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
   const commandMode = trimmed.startsWith('>');
   const effectiveQuery = commandMode ? trimmed.slice(1).trim() : trimmed;
 
+  const availableTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of Object.values(workspace.pages)) {
+      if (p.trashedAt !== null) continue;
+      for (const tag of extractPageTags(p)) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([t]) => t);
+  }, [workspace.pages]);
+
+  const searchOptions = useMemo<SearchWorkspaceOptions>(() => {
+    const now = Date.now();
+    const updatedAfter =
+      updatedWithin === 'today'
+        ? now - 24 * 60 * 60 * 1000
+        : updatedWithin === 'week'
+        ? now - 7 * 24 * 60 * 60 * 1000
+        : undefined;
+    return {
+      kind: kindFilter,
+      favoritesOnly,
+      updatedAfter,
+      tag: tagFilter || undefined,
+    };
+  }, [kindFilter, favoritesOnly, updatedWithin, tagFilter]);
+
   const hits = useMemo(
-    () => (commandMode ? [] : searchWorkspace(workspace.pages, trimmed)),
-    [workspace.pages, trimmed, commandMode]
+    () => (commandMode ? [] : searchWorkspace(workspace.pages, trimmed, searchOptions)),
+    [workspace.pages, trimmed, commandMode, searchOptions]
   );
 
   const allCommands = useMemo<QuickCommand[]>(() => {
     const list: QuickCommand[] = [
+      {
+        id: 'cmd-daily-note',
+        label: "Open today's daily note",
+        keywords: ['daily', 'journal', 'today', 'capture', 'log'],
+        shortcut: 'Ctrl+Shift+D',
+        icon: <CalendarDays className="h-4 w-4 text-[var(--accent)]" />,
+        run: () => openOrCreateDailyNote(),
+      },
       {
         id: 'cmd-new-page',
         label: 'New page',
@@ -123,7 +178,7 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
       {
         id: 'cmd-new-db',
         label: 'New database',
-        keywords: ['create', 'table', 'board', 'kanban', 'gallery', 'calendar'],
+        keywords: ['create', 'table', 'board', 'kanban', 'gallery', 'calendar', 'timeline', 'chart'],
         icon: <Database className="h-4 w-4 text-[var(--muted-foreground)]" />,
         run: () => createPage({ kind: 'database', title: 'Untitled Database' }),
       },
@@ -140,6 +195,35 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
         run: () => toggleThemeQuick(),
       },
     ];
+
+    if (onOpenGraph) {
+      list.push({
+        id: 'cmd-graph',
+        label: 'Open local knowledge graph',
+        keywords: ['graph', 'network', 'links', 'wikilinks', 'orphans', 'map'],
+        shortcut: 'Ctrl+Shift+G',
+        icon: <Network className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenGraph,
+      });
+    }
+    if (onToggleSplitPane) {
+      list.push({
+        id: 'cmd-split-pane',
+        label: 'Toggle split-pane view',
+        keywords: ['split', 'side by side', 'columns', 'dual', 'pane'],
+        icon: <Columns2 className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onToggleSplitPane,
+      });
+    }
+    if (onOpenHistory && activePage) {
+      list.push({
+        id: 'cmd-history',
+        label: 'Open page version history',
+        keywords: ['history', 'snapshot', 'diff', 'restore', 'backup', 'version'],
+        icon: <History className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenHistory,
+      });
+    }
 
     if (onToggleSidebar) {
       list.push({
@@ -255,9 +339,13 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
     createPage,
     updatePage,
     duplicatePage,
+    openOrCreateDailyNote,
     toggleThemeQuick,
     showToast,
     onToggleSidebar,
+    onToggleSplitPane,
+    onOpenGraph,
+    onOpenHistory,
     onOpenTemplates,
     onOpenTrash,
     onOpenLocalSync,
@@ -291,13 +379,17 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
     if (open) {
       setQuery('');
       setSelectedIdx(0);
+      setKindFilter('all');
+      setFavoritesOnly(false);
+      setUpdatedWithin('all');
+      setTagFilter('');
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
 
   useEffect(() => {
     setSelectedIdx(0);
-  }, [query]);
+  }, [query, kindFilter, favoritesOnly, updatedWithin, tagFilter]);
 
   if (!open) return null;
 
@@ -371,6 +463,72 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
           )}
         </div>
 
+        {/* Fuzzy Filter Bar */}
+        {!commandMode && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] bg-[var(--sidebar-bg)]/60 px-3.5 py-1.5 text-[11px]">
+            {(
+              [
+                ['all', 'All'],
+                ['page', 'Pages'],
+                ['database', 'Databases'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setKindFilter(k)}
+                className={`rounded px-2 py-0.5 transition-colors ${
+                  kindFilter === k
+                    ? 'bg-[var(--foreground)] font-medium text-[var(--background)]'
+                    : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setFavoritesOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                favoritesOnly
+                  ? 'bg-[#FBF3DB] font-medium text-[#CB912F] dark:bg-[#4A3E24] dark:text-[#E5B85C]'
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Star className="h-2.5 w-2.5" />
+              <span>Favorites</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setUpdatedWithin((cur) => (cur === 'all' ? 'today' : cur === 'today' ? 'week' : 'all'))
+              }
+              className={`rounded px-2 py-0.5 transition-colors ${
+                updatedWithin !== 'all'
+                  ? 'bg-[var(--accent)]/15 font-medium text-[var(--accent)]'
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              {updatedWithin === 'today' ? 'Edited today' : updatedWithin === 'week' ? 'Past 7 days' : 'Any date'}
+            </button>
+            {availableTags.length > 0 && (
+              <select
+                aria-label="Filter by tag"
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className="ml-auto rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)] focus:outline-none"
+              >
+                <option value="">Any tag</option>
+                {availableTags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    #{tag}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
+
         {/* Results */}
         <div className="max-h-[56vh] overflow-y-auto p-1.5">
           {!commandMode && hits.length > 0 && (
@@ -411,6 +569,12 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
                         {hit.breadcrumb && (
                           <div className="truncate text-[11.5px] text-[var(--muted-foreground)]">
                             {hit.breadcrumb}
+                          </div>
+                        )}
+                        {hit.matchedHeading && (
+                          <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-[var(--accent)]/10 px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                            <Hash className="h-2.5 w-2.5" />
+                            <span className="truncate max-w-[340px]">{hit.matchedHeading}</span>
                           </div>
                         )}
                         {trimmed && hit.snippet && (

@@ -1,21 +1,39 @@
 import React, { useRef, useState } from 'react';
 import {
+  Archive,
   Check,
   Copy,
   Download,
   FileUp,
   FolderOpen,
   HardDrive,
+  KeyRound,
+  Lock,
   RefreshCw,
   RotateCcw,
+  Shield,
+  ShieldCheck,
   Terminal,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  buildBulkImportFromEntries,
+  extractFilesFromZipBytes,
+  type BulkImportResult,
+  type ImportedFileEntry,
+} from '../../core/bulkImporter';
+import {
   exportWorkspaceWithAssetsAsJsonFile,
   parseWorkspaceBackupImport,
+  triggerFileDownload,
 } from '../../core/storage';
+import {
+  decryptVaultPayload,
+  encryptVaultPayload,
+  isEncryptedVaultEnvelope,
+} from '../../core/vaultCrypto';
 import { useWorkspace } from '../../store/WorkspaceContext';
 import { ModalDialog } from '../common/ModalDialog';
 
@@ -27,8 +45,13 @@ interface LocalSyncModalProps {
 export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({ open, onClose }) => {
   const {
     workspace,
+    vaultEncrypted,
     importWorkspaceData,
     importMarkdownText,
+    importBulkResult,
+    enableVaultEncryption,
+    disableVaultEncryption,
+    lockVault,
     resetDemoWorkspace,
     localSyncSupported,
     localSyncFolderName,
@@ -41,11 +64,19 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({ open, onClose })
 
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const mdInputRef = useRef<HTMLInputElement | null>(null);
+  const bulkInputRef = useRef<HTMLInputElement | null>(null);
+  const encInputRef = useRef<HTMLInputElement | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [showKdeDesktop, setShowKdeDesktop] = useState(false);
   const [copiedDesktop, setCopiedDesktop] = useState(false);
+  const [bulkPreview, setBulkPreview] = useState<BulkImportResult | null>(null);
+  const [bulkDragging, setBulkDragging] = useState(false);
+  const [vaultPassphrase, setVaultPassphrase] = useState('');
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [pendingEncryptedText, setPendingEncryptedText] = useState<string | null>(null);
+  const [decryptPassphrase, setDecryptPassphrase] = useState('');
 
   if (!open) return null;
 
@@ -125,12 +156,102 @@ StartupWMClass=FolioWorkspace`;
     }
   };
 
+  const processBulkFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setErrorMsg(null);
+    try {
+      const entries: ImportedFileEntry[] = [];
+      let zipSkipped = 0;
+      for (const file of files) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.zip')) {
+          const buf = new Uint8Array(await file.arrayBuffer());
+          const extracted = extractFilesFromZipBytes(buf);
+          entries.push(...extracted.entries);
+          zipSkipped += extracted.skippedCount;
+        } else if (lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.csv') || lower.endsWith('.txt')) {
+          const text = await file.text();
+          entries.push({ path: file.webkitRelativePath || file.name, text });
+        }
+      }
+      if (entries.length === 0) {
+        setErrorMsg('Drop a Notion .zip export or Obsidian .md / .csv files.');
+        return;
+      }
+      const sourceLabel = files.length === 1 ? files[0].name : `${files.length} files`;
+      const result = buildBulkImportFromEntries(entries, sourceLabel);
+      setBulkPreview({ ...result, skippedCount: result.skippedCount + zipSkipped });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to read archive.');
+    }
+  };
+
+  const handleEncryptedBackupExport = async () => {
+    setErrorMsg(null);
+    if (vaultPassphrase.length < 6) {
+      setErrorMsg('Enter a passphrase of at least 6 characters to encrypt the export.');
+      return;
+    }
+    setVaultBusy(true);
+    try {
+      const envelope = await encryptVaultPayload(JSON.stringify(workspace), vaultPassphrase);
+      const ok = await triggerFileDownload(
+        'folio-backup.folio-encrypted.json',
+        JSON.stringify(envelope, null, 2),
+        'application/json;charset=utf-8'
+      );
+      if (ok) showToast('Exported AES-256-GCM encrypted backup');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Encryption failed.');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleEncryptedFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    const text = await file.text();
+    try {
+      const parsed = JSON.parse(text);
+      if (!isEncryptedVaultEnvelope(parsed)) {
+        setErrorMsg('Selected file is not an encrypted Folio vault archive.');
+        return;
+      }
+      setPendingEncryptedText(text);
+      setDecryptPassphrase('');
+    } catch {
+      setErrorMsg('Invalid JSON in encrypted vault file.');
+    }
+  };
+
+  const handleDecryptAndImport = async () => {
+    if (!pendingEncryptedText) return;
+    setErrorMsg(null);
+    setVaultBusy(true);
+    try {
+      const envelope = JSON.parse(pendingEncryptedText);
+      const plainJson = await decryptVaultPayload(envelope, decryptPassphrase);
+      const { workspace: validated, assets } = parseWorkspaceBackupImport(plainJson);
+      await importWorkspaceData(validated, assets);
+      setPendingEncryptedText(null);
+      setDecryptPassphrase('');
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to decrypt vault.');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       ariaLabel="Local sync and backup"
-      className="w-full max-w-[540px]"
+      className="w-full max-w-[580px]"
     >
       <div className="w-full max-h-[90vh] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--popover-bg)] notion-popover">
         <input
@@ -146,6 +267,25 @@ StartupWMClass=FolioWorkspace`;
           accept=".md,.markdown,.txt"
           multiple
           onChange={handleImportMarkdown}
+          className="hidden"
+        />
+        <input
+          ref={bulkInputRef}
+          type="file"
+          accept=".zip,.md,.markdown,.csv"
+          multiple
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            void processBulkFiles(files);
+          }}
+          className="hidden"
+        />
+        <input
+          ref={encInputRef}
+          type="file"
+          accept=".json,.folio-encrypted.json,application/json"
+          onChange={handleEncryptedFilePick}
           className="hidden"
         />
 
@@ -308,6 +448,220 @@ StartupWMClass=FolioWorkspace`;
               <FileUp className="h-3.5 w-3.5" />
               <span>Import .md</span>
             </button>
+          </div>
+
+          {/* Notion ZIP & Obsidian Bulk Importer */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setBulkDragging(true);
+            }}
+            onDragLeave={() => setBulkDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setBulkDragging(false);
+              void processBulkFiles(Array.from(e.dataTransfer.files));
+            }}
+            className={`rounded-lg border p-3.5 transition-colors ${
+              bulkDragging
+                ? 'border-[var(--accent)] bg-[var(--accent)]/8'
+                : 'border-[var(--border)] bg-[var(--background)]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--foreground)]">
+                <Archive className="h-4 w-4 text-[var(--accent)]" />
+                <span>Notion ZIP &amp; Obsidian Bulk Importer</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => bulkInputRef.current?.click()}
+                className="rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+              >
+                Choose .zip / .md / .csv
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-[var(--muted-foreground)]">
+              Drag &amp; drop a Notion Export ZIP or Obsidian vault files. Automatically strips Notion
+              UUID suffixes, builds nested folder trees, converts CSVs to multi-view databases, and
+              rewires <code className="rounded bg-[var(--sidebar-bg)] px-1 font-mono text-[11px]">[[wikilinks]]</code>.
+            </p>
+            {bulkPreview && (
+              <div className="mt-3 rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)] p-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--foreground)]">
+                    Ready to import: {bulkPreview.pages.length} page{bulkPreview.pages.length === 1 ? '' : 's'} ·{' '}
+                    {bulkPreview.databases.length} database{bulkPreview.databases.length === 1 ? '' : 's'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setBulkPreview(null)}
+                      className="rounded px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        importBulkResult(bulkPreview);
+                        setBulkPreview(null);
+                        onClose();
+                      }}
+                      className="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-hover)]"
+                    >
+                      Import now
+                    </button>
+                  </div>
+                </div>
+                {bulkPreview.skippedCount > 0 && (
+                  <p className="mt-1 text-[11px] text-[#CB912F]">
+                    Skipped {bulkPreview.skippedCount} unsupported or unsafe path entr{bulkPreview.skippedCount === 1 ? 'y' : 'ies'}.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Knowledge Local Vault Encryption (AES-256-GCM) */}
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--foreground)]">
+                {vaultEncrypted ? (
+                  <ShieldCheck className="h-4 w-4 text-[#448361]" />
+                ) : (
+                  <Shield className="h-4 w-4 text-[var(--muted-foreground)]" />
+                )}
+                <span>Zero-Knowledge Vault Encryption</span>
+              </div>
+              <span
+                className={`rounded px-2 py-0.5 text-[10.5px] font-medium ${
+                  vaultEncrypted
+                    ? 'bg-[#EDF3EC] text-[#448361] dark:bg-[#24372B] dark:text-[#6BB58B]'
+                    : 'bg-[var(--sidebar-bg)] text-[var(--muted-foreground)]'
+                }`}
+              >
+                {vaultEncrypted ? 'AES-256-GCM Active' : 'Unencrypted local'}
+              </span>
+            </div>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Uses Web Crypto <code className="rounded bg-[var(--sidebar-bg)] px-1 font-mono text-[11px]">PBKDF2-SHA256</code> (250k
+              iterations) + <code className="rounded bg-[var(--sidebar-bg)] px-1 font-mono text-[11px]">AES-256-GCM</code>. Your
+              passphrase stays strictly in memory.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-[180px] flex-1 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)] px-2.5 py-1.5">
+                <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                <input
+                  type="password"
+                  value={vaultPassphrase}
+                  onChange={(e) => setVaultPassphrase(e.target.value)}
+                  placeholder="Passphrase (min 6 chars)..."
+                  aria-label="Vault encryption passphrase"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-[var(--foreground)] focus:outline-none"
+                />
+              </div>
+              {!vaultEncrypted ? (
+                <button
+                  type="button"
+                  disabled={vaultBusy || vaultPassphrase.length < 6}
+                  onClick={async () => {
+                    setErrorMsg(null);
+                    setVaultBusy(true);
+                    try {
+                      await enableVaultEncryption(vaultPassphrase);
+                      setVaultPassphrase('');
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Failed to enable encryption.');
+                    } finally {
+                      setVaultBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--foreground)] px-2.5 py-1.5 text-xs font-medium text-[var(--background)] hover:opacity-90 disabled:opacity-45"
+                >
+                  <Lock className="h-3 w-3" />
+                  <span>Enable Vault Lock</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={vaultBusy}
+                    onClick={async () => {
+                      await lockVault();
+                      onClose();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+                  >
+                    <Lock className="h-3 w-3" />
+                    <span>Lock Now</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={vaultBusy || vaultPassphrase.length < 6}
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      setVaultBusy(true);
+                      try {
+                        await disableVaultEncryption(vaultPassphrase);
+                        setVaultPassphrase('');
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Incorrect passphrase.');
+                      } finally {
+                        setVaultBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)] disabled:opacity-45"
+                  >
+                    <Unlock className="h-3 w-3" />
+                    <span>Disable Lock</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={vaultBusy}
+                onClick={() => void handleEncryptedBackupExport()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+              >
+                <Download className="h-3 w-3" />
+                <span>Export Encrypted Backup</span>
+              </button>
+              <button
+                type="button"
+                disabled={vaultBusy}
+                onClick={() => encInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+              >
+                <Upload className="h-3 w-3" />
+                <span>Import Encrypted Backup</span>
+              </button>
+            </div>
+
+            {pendingEncryptedText && (
+              <div className="flex items-center gap-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent)]/8 p-2">
+                <input
+                  type="password"
+                  autoFocus
+                  value={decryptPassphrase}
+                  onChange={(e) => setDecryptPassphrase(e.target.value)}
+                  placeholder="Enter archive passphrase..."
+                  className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={vaultBusy || !decryptPassphrase}
+                  onClick={() => void handleDecryptAndImport()}
+                  className="rounded bg-[var(--accent)] px-2.5 py-1 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  Decrypt &amp; Import
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Fedora KDE Plasma 6 / Wayland Standalone Launcher (.desktop) — browser mode only */}

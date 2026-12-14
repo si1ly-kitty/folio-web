@@ -2,6 +2,7 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  CalendarDays,
   ChevronRight,
   ChevronsLeft,
   Copy,
@@ -13,7 +14,9 @@ import {
   Keyboard,
   LayoutTemplate,
   ListFilter,
+  Lock,
   MoreHorizontal,
+  Network,
   Pencil,
   Plus,
   Search,
@@ -38,6 +41,7 @@ interface SidebarProps {
   onPeekLeave?: () => void;
   onClose: () => void;
   onOpenSearch: () => void;
+  onOpenGraph: () => void;
   onOpenTemplates: () => void;
   onOpenTrash: () => void;
   onOpenLocalSync: () => void;
@@ -51,6 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onPeekLeave,
   onClose,
   onOpenSearch,
+  onOpenGraph,
   onOpenTemplates,
   onOpenTrash,
   onOpenLocalSync,
@@ -58,8 +63,11 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
 }) => {
   const {
     workspace,
+    vaultEncrypted,
     selectPage,
     createPage,
+    openOrCreateDailyNote,
+    lockVault,
     duplicatePage,
     trashPage,
     updatePage,
@@ -555,6 +563,40 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         <button
           type="button"
           onClick={() => {
+            openOrCreateDailyNote();
+            if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+          }}
+          className="flex h-[30px] w-full items-center justify-between rounded-md px-2 text-[13.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <CalendarDays className="h-3.5 w-3.5" />
+            <span>Daily Note</span>
+          </span>
+          <kbd className="rounded border border-[var(--border)] bg-[var(--background)] px-1 py-[1px] font-mono text-[10px] text-[var(--muted-foreground)]">
+            ⇧D
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onOpenGraph();
+            if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+          }}
+          className="flex h-[30px] w-full items-center justify-between rounded-md px-2 text-[13.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Network className="h-3.5 w-3.5" />
+            <span>Graph View</span>
+          </span>
+          <kbd className="rounded border border-[var(--border)] bg-[var(--background)] px-1 py-[1px] font-mono text-[10px] text-[var(--muted-foreground)]">
+            ⇧G
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             createPage({ kind: 'page', title: '' });
             if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
           }}
@@ -818,8 +860,19 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           className="flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-[13px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
         >
           <FolderSync className="h-3.5 w-3.5" />
-          <span>Local Sync &amp; Backup</span>
+          <span>Sync, Import &amp; Crypto</span>
         </button>
+
+        {vaultEncrypted && (
+          <button
+            type="button"
+            onClick={() => void lockVault()}
+            className="flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-[13px] text-[#448361] hover:bg-[var(--surface-hover)] dark:text-[#6BB58B]"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            <span>Lock Vault</span>
+          </button>
+        )}
 
         {onOpenShortcuts && (
           <button

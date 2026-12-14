@@ -4,6 +4,8 @@ import {
   ArrowDownUp,
   ArrowUp,
   ArrowUpRight,
+  BarChart3,
+  Bookmark,
   Calendar,
   Check,
   CheckSquare,
@@ -15,6 +17,8 @@ import {
   Download,
   FileText,
   Filter,
+  GanttChart,
+  GitFork,
   GripVertical,
   Hash,
   Kanban,
@@ -30,6 +34,7 @@ import {
   Search,
   Sigma,
   SlidersHorizontal,
+  Sparkles,
   Table2,
   Tag,
   Trash2,
@@ -42,6 +47,8 @@ import type {
   ColumnAggregation,
   DatabaseColumn,
   DatabaseFilter,
+  DatabaseQuickFilter,
+  DatabaseSchema,
   DatabaseSort,
   DatabaseView,
   DatabaseViewType,
@@ -70,7 +77,9 @@ import { extractPlainTextFromDoc } from '../../core/markdownCodec';
 import { useWorkspace } from '../../store/WorkspaceContext';
 import { AssetImage } from '../common/AssetImage';
 import { EmojiPicker, PageIcon } from '../common/EmojiPicker';
+import { ChartView } from './ChartView';
 import { PropertyCell } from './PropertyCell';
+import { TimelineView } from './TimelineView';
 
 interface DatabaseSurfaceProps {
   databaseId: string;
@@ -91,6 +100,8 @@ const PROPERTY_TYPE_OPTIONS: Array<{ type: PropertyType; label: string; icon: Re
   { type: 'email', label: 'Email', icon: <Mail className="h-3.5 w-3.5" /> },
   { type: 'phone', label: 'Phone', icon: <Phone className="h-3.5 w-3.5" /> },
   { type: 'formula', label: 'Formula', icon: <Sigma className="h-3.5 w-3.5" /> },
+  { type: 'relation', label: 'Relation', icon: <GitFork className="h-3.5 w-3.5" /> },
+  { type: 'rollup', label: 'Rollup', icon: <Sparkles className="h-3.5 w-3.5" /> },
   { type: 'createdTime', label: 'Created time', icon: <Clock className="h-3.5 w-3.5" /> },
   { type: 'lastEditedTime', label: 'Last edited', icon: <Clock className="h-3.5 w-3.5" /> },
 ];
@@ -143,6 +154,10 @@ function columnIcon(type: PropertyType): React.ReactNode {
       return <Phone className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
     case 'formula':
       return <Sigma className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
+    case 'relation':
+      return <GitFork className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
+    case 'rollup':
+      return <Sparkles className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
     case 'createdTime':
     case 'lastEditedTime':
       return <Clock className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
@@ -156,6 +171,8 @@ function viewIcon(type: DatabaseViewType): React.ReactNode {
   if (type === 'gallery') return <LayoutGrid className="h-3.5 w-3.5" />;
   if (type === 'list') return <List className="h-3.5 w-3.5" />;
   if (type === 'calendar') return <Calendar className="h-3.5 w-3.5" />;
+  if (type === 'timeline') return <GanttChart className="h-3.5 w-3.5" />;
+  if (type === 'chart') return <BarChart3 className="h-3.5 w-3.5" />;
   return <Table2 className="h-3.5 w-3.5" />;
 }
 
@@ -194,9 +211,11 @@ function buildCalendarGrid(year: number, month: number): CalendarDayCell[] {
 function renderPropertyPillValue(
   row: PageRecord,
   col: DatabaseColumn,
-  allColumns: DatabaseColumn[]
+  allColumns: DatabaseColumn[],
+  allPages?: Record<string, PageRecord>,
+  allDatabases?: Record<string, DatabaseSchema>
 ): React.ReactNode {
-  const val = getRowCellValue(row, col, allColumns);
+  const val = getRowCellValue(row, col, allColumns, allPages, allDatabases);
   if (val === null || val === '' || (Array.isArray(val) && val.length === 0)) {
     return null;
   }
@@ -231,6 +250,19 @@ function renderPropertyPillValue(
       </React.Fragment>
     );
   }
+  if (col.type === 'relation' && Array.isArray(val)) {
+    return (
+      <span
+        key={col.id}
+        className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border)] bg-[var(--sidebar-bg)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
+      >
+        <GitFork className="h-2.5 w-2.5 text-[var(--muted-foreground)]" />
+        <span className="truncate max-w-[140px]">
+          {formatPropertyValue(val, col, allPages)}
+        </span>
+      </span>
+    );
+  }
   if (col.type === 'checkbox') {
     return (
       <span
@@ -244,7 +276,7 @@ function renderPropertyPillValue(
   }
   return (
     <span key={col.id} className="font-mono text-[11.5px] tabular-nums text-[var(--muted-foreground)]">
-      {formatPropertyValue(val, col)}
+      {formatPropertyValue(val, col, allPages)}
     </span>
   );
 }
@@ -383,6 +415,9 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
     updateDatabaseView,
     deleteDatabaseView,
     setActiveDatabaseView,
+    addDatabaseTemplate,
+    deleteDatabaseTemplate,
+    addDatabaseRowFromTemplate,
     duplicatePage,
     updatePage,
     trashPage,
@@ -396,6 +431,10 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
   const [filterBarOpen, setFilterBarOpen] = useState(false);
   const [sortBarOpen, setSortBarOpen] = useState(false);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const [creatingTemplate, setCreatingTemplate] = useState(false);
+  const [tplName, setTplName] = useState('');
+  const [tplIcon, setTplIcon] = useState('📄');
   const [viewMenuState, setViewMenuState] = useState<{
     viewId: string;
     anchor: HTMLElement;
@@ -457,9 +496,36 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
 
   const processedRows = useMemo(() => {
     if (!db || !activeView) return rawRows;
-    const filtered = applyFilters(rawRows, db.columns, activeView.filters, quickSearch);
-    return applySorts(filtered, db.columns, activeView.sorts);
-  }, [db, activeView, rawRows, quickSearch]);
+    const activeQuick = activeView.activeQuickFilterId
+      ? (activeView.quickFilters ?? []).find((qf) => qf.id === activeView.activeQuickFilterId)
+      : undefined;
+    const effectiveFilters: DatabaseFilter[] = activeQuick
+      ? [
+          ...activeView.filters,
+          {
+            id: `qf-${activeQuick.id}`,
+            columnId: activeQuick.filter.columnId,
+            operator: activeQuick.filter.operator,
+            value: activeQuick.filter.value,
+          },
+        ]
+      : activeView.filters;
+    const filtered = applyFilters(
+      rawRows,
+      db.columns,
+      effectiveFilters,
+      quickSearch,
+      workspace.pages,
+      workspace.databases
+    );
+    return applySorts(
+      filtered,
+      db.columns,
+      activeView.sorts,
+      workspace.pages,
+      workspace.databases
+    );
+  }, [db, activeView, rawRows, quickSearch, workspace.pages, workspace.databases]);
 
   const groupableColumns = useMemo(
     () =>
@@ -735,7 +801,13 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
   };
 
   const handleExportCsv = async () => {
-    const csv = exportDatabaseRowsToCsv(db, processedRows, visibleTableColumns);
+    const csv = exportDatabaseRowsToCsv(
+      db,
+      processedRows,
+      visibleTableColumns,
+      workspace.pages,
+      workspace.databases
+    );
     const safeName =
       (db.title || 'database').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') ||
       'database';
@@ -1041,7 +1113,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
               {addViewMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-20" onClick={() => setAddViewMenuOpen(false)} />
-                  <div className="absolute left-0 top-8 z-30 w-40 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-1 notion-popover text-xs">
+                  <div className="absolute left-0 top-8 z-30 w-44 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-1 notion-popover text-xs">
                     {(
                       [
                         ['table', 'Table view', <Table2 key="t" className="h-3.5 w-3.5" />],
@@ -1049,6 +1121,8 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                         ['gallery', 'Gallery view', <LayoutGrid key="g" className="h-3.5 w-3.5" />],
                         ['list', 'List view', <List key="l" className="h-3.5 w-3.5" />],
                         ['calendar', 'Calendar view', <Calendar key="c" className="h-3.5 w-3.5" />],
+                        ['timeline', 'Timeline (Gantt)', <GanttChart key="tl" className="h-3.5 w-3.5" />],
+                        ['chart', 'Chart view', <BarChart3 key="ch" className="h-3.5 w-3.5" />],
                       ] as const
                     ).map(([type, label, icon]) => (
                       <button
@@ -1184,11 +1258,11 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
               </div>
             )}
 
-          {activeView.type === 'calendar' && dateColumns.length > 1 && (
+          {(activeView.type === 'calendar' || activeView.type === 'timeline') && dateColumns.length > 1 && (
             <label className="inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)]">
               <span className="hidden sm:inline">By:</span>
               <select
-                aria-label="Calendar date column"
+                aria-label="Date column"
                 disabled={readOnly}
                 value={activeDateColumn?.id ?? ''}
                 onChange={(e) =>
@@ -1451,25 +1525,273 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
           </div>
 
           {!readOnly && (
-            <button
-              type="button"
-              onClick={() => {
-                const statusCol = db.columns.find((c) => c.type === 'status' || c.type === 'select');
-                const defaultStatus = statusCol?.options?.[0]?.name;
-                const rowId = addDatabaseRow(
-                  db.id,
-                  statusCol && defaultStatus ? { [statusCol.id]: defaultStatus } : {}
-                );
-                setSidePeekPageId(rowId);
-              }}
-              className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[12.5px] font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>New</span>
-            </button>
+            <div className="relative inline-flex items-center shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const statusCol = db.columns.find((c) => c.type === 'status' || c.type === 'select');
+                  const defaultStatus = statusCol?.options?.[0]?.name;
+                  const rowId = addDatabaseRow(
+                    db.id,
+                    statusCol && defaultStatus ? { [statusCol.id]: defaultStatus } : {}
+                  );
+                  setSidePeekPageId(rowId);
+                }}
+                className="inline-flex items-center gap-1 rounded-l-md bg-[var(--accent)] px-2.5 py-1 text-[12.5px] font-medium text-white hover:bg-[var(--accent-hover)] whitespace-nowrap transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New</span>
+              </button>
+              <button
+                type="button"
+                aria-label="New from template"
+                title="Database templates"
+                onClick={() => {
+                  setNewMenuOpen((v) => !v);
+                  setCreatingTemplate(false);
+                }}
+                className="inline-flex items-center justify-center rounded-r-md border-l border-white/25 bg-[var(--accent)] px-1.5 py-1 text-white hover:bg-[var(--accent-hover)] transition-colors"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+
+              {newMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setNewMenuOpen(false)} />
+                  <div className="absolute right-0 top-8 z-40 w-64 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-1.5 text-xs notion-popover">
+                    <div className="px-2 py-1 text-[11px] font-medium text-[var(--muted-foreground)]">
+                      Database templates
+                    </div>
+                    {(db.templates ?? []).length === 0 ? (
+                      <div className="px-2 py-2 text-[11.5px] text-[var(--muted-foreground)]">
+                        No templates yet. Create one to pre-fill properties &amp; body.
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5">
+                        {(db.templates ?? []).map((tpl) => (
+                          <div
+                            key={tpl.id}
+                            className="group/tpl flex items-center justify-between gap-1 rounded px-1.5 py-1 hover:bg-[var(--surface-hover)]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const rowId = addDatabaseRowFromTemplate(db.id, tpl.id);
+                                setNewMenuOpen(false);
+                                if (rowId) setSidePeekPageId(rowId);
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[var(--foreground)]"
+                            >
+                              <PageIcon icon={tpl.icon} className="h-3.5 w-3.5 text-xs" />
+                              <span className="truncate font-medium">{tpl.name}</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete template ${tpl.name}`}
+                              onClick={() => deleteDatabaseTemplate(db.id, tpl.id)}
+                              className="rounded p-0.5 text-[var(--muted-foreground)] opacity-0 group-hover/tpl:opacity-100 hover:text-[#D44C47]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="mt-1.5 border-t border-[var(--border)] pt-1.5">
+                      {creatingTemplate ? (
+                        <div className="space-y-1.5 p-1">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={tplIcon}
+                              onChange={(e) => setTplIcon(e.target.value)}
+                              aria-label="Template emoji"
+                              className="w-9 rounded border border-[var(--border)] bg-[var(--background)] px-1 py-1 text-center text-xs"
+                            />
+                            <input
+                              type="text"
+                              autoFocus
+                              value={tplName}
+                              onChange={(e) => setTplName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && tplName.trim()) {
+                                  const statusCol = db.columns.find((c) => c.type === 'status' || c.type === 'select');
+                                  addDatabaseTemplate(db.id, {
+                                    name: tplName.trim(),
+                                    icon: tplIcon.trim() || '📄',
+                                    values:
+                                      statusCol && statusCol.options?.[0]
+                                        ? { [statusCol.id]: statusCol.options[0].name }
+                                        : {},
+                                    content: {
+                                      type: 'doc',
+                                      content: [
+                                        {
+                                          type: 'heading',
+                                          attrs: { level: 2 },
+                                          content: [{ type: 'text', text: 'Overview' }],
+                                        },
+                                        { type: 'paragraph' },
+                                      ],
+                                    },
+                                  });
+                                  setTplName('');
+                                  setCreatingTemplate(false);
+                                }
+                              }}
+                              placeholder="Template name..."
+                              className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                          </div>
+                          <div className="flex justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setCreatingTemplate(false)}
+                              className="rounded px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!tplName.trim()) return;
+                                const statusCol = db.columns.find((c) => c.type === 'status' || c.type === 'select');
+                                addDatabaseTemplate(db.id, {
+                                  name: tplName.trim(),
+                                  icon: tplIcon.trim() || '📄',
+                                  values:
+                                    statusCol && statusCol.options?.[0]
+                                      ? { [statusCol.id]: statusCol.options[0].name }
+                                      : {},
+                                  content: {
+                                    type: 'doc',
+                                    content: [
+                                      {
+                                        type: 'heading',
+                                        attrs: { level: 2 },
+                                        content: [{ type: 'text', text: 'Overview' }],
+                                      },
+                                      { type: 'paragraph' },
+                                    ],
+                                  },
+                                });
+                                setTplName('');
+                                setCreatingTemplate(false);
+                              }}
+                              className="rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setCreatingTemplate(true)}
+                          className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-[var(--accent)] hover:bg-[var(--surface-hover)]"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>New template</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
           )}
         </div>
       </div>
+
+      {/* Pinned Quick Filter Pills */}
+      {((activeView.quickFilters?.length ?? 0) > 0 || activeView.filters.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)]/70 py-1.5 text-[11.5px]">
+          <button
+            type="button"
+            onClick={() =>
+              updateDatabaseView(db.id, activeView.id, { activeQuickFilterId: undefined })
+            }
+            className={`rounded-md px-2 py-0.5 transition-colors ${
+              !activeView.activeQuickFilterId
+                ? 'bg-[var(--foreground)] font-medium text-[var(--background)]'
+                : 'bg-[var(--sidebar-bg)] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            All
+          </button>
+          {(activeView.quickFilters ?? []).map((qf) => {
+            const isActive = activeView.activeQuickFilterId === qf.id;
+            return (
+              <span
+                key={qf.id}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 transition-colors ${
+                  isActive
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/12 font-medium text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateDatabaseView(db.id, activeView.id, {
+                      activeQuickFilterId: isActive ? undefined : qf.id,
+                    })
+                  }
+                  className="inline-flex items-center gap-1"
+                >
+                  <Bookmark className="h-2.5 w-2.5 opacity-70" />
+                  <span>{qf.label}</span>
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    aria-label={`Remove quick filter ${qf.label}`}
+                    onClick={() =>
+                      updateDatabaseView(db.id, activeView.id, {
+                        quickFilters: (activeView.quickFilters ?? []).filter((x) => x.id !== qf.id),
+                        activeQuickFilterId: isActive ? undefined : activeView.activeQuickFilterId,
+                      })
+                    }
+                    className="ml-0.5 text-[var(--muted-foreground)] hover:text-[#D44C47]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </span>
+            );
+          })}
+          {!readOnly && activeView.filters.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const first = activeView.filters[0];
+                const col = db.columns.find((c) => c.id === first.columnId);
+                const label = `${col?.name ?? 'Filter'}: ${first.value || OPERATOR_LABELS[first.operator]}`;
+                const nextQf: DatabaseQuickFilter = {
+                  id: `qf-${Date.now().toString(36)}`,
+                  label,
+                  filter: {
+                    columnId: first.columnId,
+                    operator: first.operator,
+                    value: first.value,
+                  },
+                };
+                updateDatabaseView(db.id, activeView.id, {
+                  quickFilters: [...(activeView.quickFilters ?? []), nextQf],
+                  filters: activeView.filters.slice(1),
+                  activeQuickFilterId: nextQf.id,
+                });
+                showToast(`Pinned quick filter "${label}"`);
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-dashed border-[var(--border-strong)] px-2 py-0.5 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Pin current filter</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filter Builder Bar */}
       {(filterBarOpen || activeView.filters.length > 0) && (
@@ -1919,11 +2241,20 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                                     value={
                                       formulaEval
                                         ? formulaEval.value
-                                        : getRowCellValue(row, col, db.columns)
+                                        : getRowCellValue(
+                                            row,
+                                            col,
+                                            db.columns,
+                                            workspace.pages,
+                                            workspace.databases
+                                          )
                                     }
                                     formulaError={formulaEval?.error}
                                     readOnly={readOnly}
                                     wrapText={Boolean(activeView.wrapped)}
+                                    allPages={workspace.pages}
+                                    allDatabases={workspace.databases}
+                                    onOpenLinkedPage={setSidePeekPageId}
                                     onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
                                     onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
                                   />
@@ -2068,14 +2399,22 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                 {!readOnly && <td className="sticky left-0 bg-[var(--background)]" />}
                 {visibleTableColumns.map((col) => {
                   const agg: ColumnAggregation = activeView.aggregations?.[col.id] ?? 'none';
-                  const computed = computeColumnAggregation(processedRows, col, agg, db.columns);
+                  const computed = computeColumnAggregation(
+                    processedRows,
+                    col,
+                    agg,
+                    db.columns,
+                    workspace.pages,
+                    workspace.databases
+                  );
                   const allowedAggs: ColumnAggregation[] =
-                    col.type === 'number' || col.type === 'formula'
+                    col.type === 'number' || col.type === 'formula' || col.type === 'rollup'
                       ? ['none', 'count', 'sum', 'avg', 'min', 'max']
                       : col.type === 'checkbox'
                       ? ['none', 'count', 'percentChecked']
                       : ['none', 'count', 'notEmpty', 'empty'];
-                  const isNumericCol = col.type === 'number' || col.type === 'formula';
+                  const isNumericCol =
+                    col.type === 'number' || col.type === 'formula' || col.type === 'rollup';
                   const isTitleCol = col.type === 'title';
                   return (
                     <td
@@ -2293,6 +2632,112 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                     </div>
                   </div>
                 )}
+
+                {colBeingEdited.type === 'relation' && (
+                  <div className="mt-2 border-t border-[var(--border)] pt-1.5 space-y-1">
+                    <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
+                      Related database
+                      <select
+                        value={colBeingEdited.relationDatabaseId ?? ''}
+                        onChange={(e) =>
+                          updateDatabaseColumn(db.id, colBeingEdited.id, {
+                            relationDatabaseId: e.target.value,
+                          })
+                        }
+                        className="mt-1 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+                      >
+                        <option value="">Select database...</option>
+                        {Object.values(workspace.databases).map((targetDb) => (
+                          <option key={targetDb.id} value={targetDb.id}>
+                            {targetDb.title || 'Untitled Database'}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                {colBeingEdited.type === 'rollup' && (() => {
+                  const relationCols = db.columns.filter((c) => c.type === 'relation');
+                  const activeRelCol =
+                    relationCols.find((c) => c.id === colBeingEdited.rollupRelationColumnId) ??
+                    relationCols[0];
+                  const targetDb = activeRelCol?.relationDatabaseId
+                    ? workspace.databases[activeRelCol.relationDatabaseId]
+                    : undefined;
+                  return (
+                    <div className="mt-2 border-t border-[var(--border)] pt-1.5 space-y-1.5">
+                      <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
+                        Relation property
+                        <select
+                          value={colBeingEdited.rollupRelationColumnId ?? ''}
+                          onChange={(e) =>
+                            updateDatabaseColumn(db.id, colBeingEdited.id, {
+                              rollupRelationColumnId: e.target.value,
+                            })
+                          }
+                          className="mt-1 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+                        >
+                          <option value="">Select relation...</option>
+                          {relationCols.map((rc) => (
+                            <option key={rc.id} value={rc.id}>
+                              {rc.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {targetDb && (
+                        <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
+                          Target property
+                          <select
+                            value={colBeingEdited.rollupTargetColumnId ?? 'title'}
+                            onChange={(e) =>
+                              updateDatabaseColumn(db.id, colBeingEdited.id, {
+                                rollupTargetColumnId: e.target.value,
+                              })
+                            }
+                            className="mt-1 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+                          >
+                            {targetDb.columns.map((tc) => (
+                              <option key={tc.id} value={tc.id}>
+                                {tc.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
+                        Calculate
+                        <select
+                          value={colBeingEdited.rollupAggregation ?? 'count'}
+                          onChange={(e) =>
+                            updateDatabaseColumn(db.id, colBeingEdited.id, {
+                              rollupAggregation: e.target.value as ColumnAggregation,
+                            })
+                          }
+                          className="mt-1 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+                        >
+                          {(
+                            [
+                              'count',
+                              'notEmpty',
+                              'sum',
+                              'avg',
+                              'min',
+                              'max',
+                              'percentChecked',
+                              'none',
+                            ] as ColumnAggregation[]
+                          ).map((a) => (
+                            <option key={a} value={a}>
+                              {a === 'none' ? 'Show values' : AGGREGATION_LABELS[a]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  );
+                })()}
 
                 {colBeingEdited.type === 'formula' && (() => {
                   const sampleRow = processedRows[0] ?? rawRows[0];
@@ -2634,7 +3079,15 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                               col.type === 'formula'
                                 ? evaluateFormulaColumn(row, col, db.columns)
                                 : null;
-                            const val = formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns);
+                            const val = formulaEval
+                              ? formulaEval.value
+                              : getRowCellValue(
+                                  row,
+                                  col,
+                                  db.columns,
+                                  workspace.pages,
+                                  workspace.databases
+                                );
                             if (!formulaEval?.error && (val === null || val === '' || (Array.isArray(val) && val.length === 0))) {
                               return null;
                             }
@@ -2649,6 +3102,9 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                                   formulaError={formulaEval?.error}
                                   compact
                                   readOnly={readOnly}
+                                  allPages={workspace.pages}
+                                  allDatabases={workspace.databases}
+                                  onOpenLinkedPage={setSidePeekPageId}
                                   onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
                                   onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
                                 />
@@ -2857,7 +3313,13 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                       .map((propId) => {
                         const col = db.columns.find((c) => c.id === propId);
                         if (!col) return null;
-                        return renderPropertyPillValue(row, col, db.columns);
+                        return renderPropertyPillValue(
+                          row,
+                          col,
+                          db.columns,
+                          workspace.pages,
+                          workspace.databases
+                        );
                       })}
                   </div>
                 </div>
@@ -2914,7 +3376,15 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                       col.type === 'formula'
                         ? evaluateFormulaColumn(row, col, db.columns)
                         : null;
-                    const val = formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns);
+                    const val = formulaEval
+                      ? formulaEval.value
+                      : getRowCellValue(
+                          row,
+                          col,
+                          db.columns,
+                          workspace.pages,
+                          workspace.databases
+                        );
                     if (!formulaEval?.error && (val === null || val === '' || (Array.isArray(val) && val.length === 0))) {
                       return null;
                     }
@@ -2926,6 +3396,9 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                         formulaError={formulaEval?.error}
                         compact
                         readOnly={readOnly}
+                        allPages={workspace.pages}
+                        allDatabases={workspace.databases}
+                        onOpenLinkedPage={setSidePeekPageId}
                         onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
                         onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
                       />
@@ -3218,7 +3691,15 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                             .slice(0, 2)
                             .map((propId) => {
                               const col = db.columns.find((c) => c.id === propId);
-                              return col ? renderPropertyPillValue(item, col, db.columns) : null;
+                              return col
+                                ? renderPropertyPillValue(
+                                    item,
+                                    col,
+                                    db.columns,
+                                    workspace.pages,
+                                    workspace.databases
+                                  )
+                                : null;
                             })
                             .filter(Boolean);
                           return (
@@ -3299,6 +3780,41 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
           </div>
         );
       })()}
+
+      {/* ===================================================================== */}
+      {/* VIEW 6: TIMELINE (GANTT) VIEW                                         */}
+      {/* ===================================================================== */}
+      {activeView.type === 'timeline' && (
+        <TimelineView
+          db={db}
+          view={activeView}
+          rows={processedRows}
+          dateColumn={activeDateColumn}
+          endDateColumn={db.columns.find((c) => c.id === activeView.endDateColumnId)}
+          readOnly={readOnly}
+          onOpenRow={(rowId) => setSidePeekPageId(rowId)}
+          onUpdateRowDate={(rowId, colId, nextIso) => updateDatabaseRowValue(rowId, colId, nextIso)}
+          onAddDateColumn={() => {
+            const newDateColId = addDatabaseColumn(db.id, 'Date', 'date');
+            updateDatabaseView(db.id, activeView.id, { dateColumnId: newDateColId });
+          }}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 7: CHART VIEW (Offline SVG Bar, Donut, Line)                     */}
+      {/* ===================================================================== */}
+      {activeView.type === 'chart' && (
+        <ChartView
+          db={db}
+          view={activeView}
+          rows={processedRows}
+          allPages={workspace.pages}
+          allDatabases={workspace.databases}
+          readOnly={readOnly}
+          onUpdateView={(patch) => updateDatabaseView(db.id, activeView.id, patch)}
+        />
+      )}
     </div>
   );
 };

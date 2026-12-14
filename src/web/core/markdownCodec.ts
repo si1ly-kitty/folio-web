@@ -249,6 +249,22 @@ function renderBlockNodes(nodes?: RichDocNode[], indent = ''): string {
         blocks.push(`${indent}<!-- table-of-contents -->`);
         break;
       }
+      case 'mathBlock': {
+        const latex = typeof node.attrs?.latex === 'string' ? node.attrs.latex.trim() : '';
+        blocks.push(`${indent}$$\n${latex}\n${indent}$$`);
+        break;
+      }
+      case 'mermaidBlock': {
+        const code = typeof node.attrs?.code === 'string' ? node.attrs.code.trim() : '';
+        blocks.push(`${indent}\`\`\`mermaid\n${code}\n${indent}\`\`\``);
+        break;
+      }
+      case 'syncedBlock': {
+        const syncId = typeof node.attrs?.syncId === 'string' ? node.attrs.syncId : '';
+        const title = typeof node.attrs?.title === 'string' ? node.attrs.title : 'Synced Block';
+        blocks.push(`${indent}<!-- synced-block: ${JSON.stringify({ syncId, title })} -->`);
+        break;
+      }
       default: {
         if (node.content) {
           blocks.push(renderBlockNodes(node.content, indent));
@@ -651,6 +667,48 @@ function parseMarkdownBlockLines(lines: string[]): RichDocNode[] {
       continue;
     }
 
+    const syncedMatch = /^<!--\s*synced-block:\s*(\{.*\})\s*-->$/.exec(trimmed);
+    if (syncedMatch) {
+      try {
+        const parsed = JSON.parse(syncedMatch[1]) as { syncId?: string; title?: string };
+        if (parsed.syncId) {
+          content.push({
+            type: 'syncedBlock',
+            attrs: { syncId: parsed.syncId, title: parsed.title ?? 'Synced Block' },
+          });
+        }
+      } catch {
+        // Ignore malformed synced block comment
+      }
+      i++;
+      continue;
+    }
+
+    if (trimmed === '$$') {
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== '$$') {
+        mathLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      content.push({
+        type: 'mathBlock',
+        attrs: { latex: mathLines.join('\n').trim() },
+      });
+      continue;
+    }
+
+    const singleLineMath = /^\$\$(.+?)\$\$$/.exec(trimmed);
+    if (singleLineMath) {
+      content.push({
+        type: 'mathBlock',
+        attrs: { latex: singleLineMath[1].trim() },
+      });
+      i++;
+      continue;
+    }
+
     if (trimmed.startsWith('```')) {
       const language = trimmed.slice(3).trim();
       const codeLines: string[] = [];
@@ -660,11 +718,18 @@ function parseMarkdownBlockLines(lines: string[]): RichDocNode[] {
         i++;
       }
       if (i < lines.length) i++;
-      content.push({
-        type: 'codeBlock',
-        attrs: { language },
-        content: codeLines.length > 0 ? [{ type: 'text', text: codeLines.join('\n') }] : [],
-      });
+      if (language.toLowerCase() === 'mermaid') {
+        content.push({
+          type: 'mermaidBlock',
+          attrs: { code: codeLines.join('\n') },
+        });
+      } else {
+        content.push({
+          type: 'codeBlock',
+          attrs: { language },
+          content: codeLines.length > 0 ? [{ type: 'text', text: codeLines.join('\n') }] : [],
+        });
+      }
       continue;
     }
 
@@ -1032,6 +1097,15 @@ export function extractPlainTextFromDoc(doc: RichDocNode | undefined): string {
       if (typeof node.attrs?.title === 'string') appendSeparated(node.attrs.title);
       if (typeof node.attrs?.description === 'string') appendSeparated(node.attrs.description);
       if (typeof node.attrs?.url === 'string') appendSeparated(node.attrs.url);
+      out += '\n';
+    } else if (node.type === 'mathBlock') {
+      if (typeof node.attrs?.latex === 'string') appendSeparated(node.attrs.latex);
+      out += '\n';
+    } else if (node.type === 'mermaidBlock') {
+      if (typeof node.attrs?.code === 'string') appendSeparated(node.attrs.code);
+      out += '\n';
+    } else if (node.type === 'syncedBlock') {
+      if (typeof node.attrs?.title === 'string') appendSeparated(node.attrs.title);
       out += '\n';
     }
     if (node.content) {

@@ -18,6 +18,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { label: 'Quick switcher & commands', keys: ['Ctrl/⌘', 'K'] },
       { label: 'Commands only in switcher', keys: ['>'] },
+      { label: "Today's Daily Note", keys: ['Ctrl/⌘', 'Shift', 'D'] },
+      { label: 'Local Knowledge Graph', keys: ['Ctrl/⌘', 'Shift', 'G'] },
       { label: 'Toggle sidebar', keys: ['Ctrl/⌘', '\\'] },
       { label: 'Navigate back / forward', keys: ['Alt', '← / →'] },
       { label: 'Toggle dark / light mode', keys: ['Ctrl/⌘', 'Shift', 'L'] },
@@ -30,6 +32,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { label: 'Slash command menu', keys: ['/'] },
       { label: 'Create nested sub-page', keys: ['/page'] },
+      { label: 'Math Equation (KaTeX)', keys: ['/math'] },
+      { label: 'Mermaid Diagram', keys: ['/mermaid'] },
+      { label: 'Synced Block', keys: ['/synced'] },
       { label: 'Link or create page', keys: ['[['] },
       { label: 'Insert toggle block', keys: ['>>', 'Space'] },
       { label: 'Find in page / database', keys: ['Ctrl/⌘', 'F'] },

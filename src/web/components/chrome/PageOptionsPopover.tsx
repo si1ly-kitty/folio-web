@@ -1,5 +1,5 @@
 import React from 'react';
-import { ClipboardCopy, Copy, Download, Lock, Monitor, Moon, Printer, Sun, Trash2 } from 'lucide-react';
+import { ClipboardCopy, Copy, Download, History, Lock, Monitor, Moon, Printer, Sun, Trash2 } from 'lucide-react';
 import type { PageFontStyle, PageRecord, ThemeMode } from '../../types';
 import {
   countWordsInDoc,
@@ -12,6 +12,7 @@ import { useWorkspace } from '../../store/WorkspaceContext';
 interface PageOptionsPopoverProps {
   page: PageRecord;
   onClose: () => void;
+  onOpenHistory?: () => void;
 }
 
 const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => void; label: string }> = ({
@@ -37,7 +38,11 @@ const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => voi
   </button>
 );
 
-export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({ page, onClose }) => {
+export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({
+  page,
+  onClose,
+  onOpenHistory,
+}) => {
   const { workspace, updatePage, duplicatePage, trashPage, setThemeMode, showToast } = useWorkspace();
 
   const plainText = page.kind !== 'database' ? extractPlainTextFromDoc(page.content) : '';
@@ -188,6 +193,19 @@ export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({ page, on
 
       {/* Page Actions */}
       <div className="space-y-0.5">
+        {onOpenHistory && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenHistory();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+          >
+            <History className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>Version history</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
