@@ -2,7 +2,9 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Brain,
   CalendarDays,
+  CheckSquare,
   ChevronRight,
   ChevronsLeft,
   Copy,
@@ -10,6 +12,7 @@ import {
   Database,
   FilePlus2,
   FileText,
+  Flame,
   FolderSync,
   Keyboard,
   LayoutTemplate,
@@ -17,6 +20,8 @@ import {
   Lock,
   MoreHorizontal,
   Network,
+  Palette,
+  PenTool,
   Pencil,
   Plus,
   Search,
@@ -42,6 +47,10 @@ interface SidebarProps {
   onClose: () => void;
   onOpenSearch: () => void;
   onOpenGraph: () => void;
+  onOpenTasks?: () => void;
+  onOpenFlashcards?: () => void;
+  onOpenActivity?: () => void;
+  onOpenThemes?: () => void;
   onOpenTemplates: () => void;
   onOpenTrash: () => void;
   onOpenLocalSync: () => void;
@@ -56,6 +65,10 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onClose,
   onOpenSearch,
   onOpenGraph,
+  onOpenTasks,
+  onOpenFlashcards,
+  onOpenActivity,
+  onOpenThemes,
   onOpenTemplates,
   onOpenTrash,
   onOpenLocalSync,
@@ -389,6 +402,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                   fallbackIcon={
                     page.kind === 'database' ? (
                       <Table2 className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                    ) : page.kind === 'canvas' ? (
+                      <PenTool className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                     ) : (
                       <FileText className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                     )
@@ -594,29 +609,82 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           </kbd>
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            createPage({ kind: 'page', title: '' });
-            if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
-          }}
-          className="flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-[13.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
-        >
-          <FilePlus2 className="h-3.5 w-3.5" />
-          <span>New page</span>
-        </button>
+        {onOpenTasks && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenTasks();
+              if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+            }}
+            className="flex h-[30px] w-full items-center justify-between rounded-md px-2 text-[13.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <CheckSquare className="h-3.5 w-3.5" />
+              <span>Task Hub</span>
+            </span>
+            <kbd className="rounded border border-[var(--border)] bg-[var(--background)] px-1 py-[1px] font-mono text-[10px] text-[var(--muted-foreground)]">
+              ⇧T
+            </kbd>
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => {
-            createPage({ kind: 'database', title: 'Untitled Database' });
-            if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
-          }}
-          className="flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-[13.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
-        >
-          <Database className="h-3.5 w-3.5" />
-          <span>New database</span>
-        </button>
+        {onOpenFlashcards && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenFlashcards();
+              if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+            }}
+            className="flex h-[30px] w-full items-center justify-between rounded-md px-2 text-[13.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <Brain className="h-3.5 w-3.5" />
+              <span>Flashcards</span>
+            </span>
+            <kbd className="rounded border border-[var(--border)] bg-[var(--background)] px-1 py-[1px] font-mono text-[10px] text-[var(--muted-foreground)]">
+              ⇧F
+            </kbd>
+          </button>
+        )}
+
+        <div className="grid grid-cols-3 gap-1 pt-1">
+          <button
+            type="button"
+            title="New page"
+            onClick={() => {
+              createPage({ kind: 'page', title: '' });
+              if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+            }}
+            className="flex h-[28px] items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-1.5 text-[11.5px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <FilePlus2 className="h-3 w-3 shrink-0" />
+            <span className="truncate">Page</span>
+          </button>
+          <button
+            type="button"
+            title="New database"
+            onClick={() => {
+              createPage({ kind: 'database', title: 'Untitled Database' });
+              if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+            }}
+            className="flex h-[28px] items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-1.5 text-[11.5px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <Database className="h-3 w-3 shrink-0" />
+            <span className="truncate">DB</span>
+          </button>
+          <button
+            type="button"
+            title="New spatial whiteboard canvas"
+            onClick={() => {
+              createPage({ kind: 'canvas', title: 'Untitled Canvas' });
+              if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+            }}
+            className="flex h-[28px] items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-1.5 text-[11.5px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <PenTool className="h-3 w-3 shrink-0" />
+            <span className="truncate">Canvas</span>
+          </button>
+        </div>
       </div>
 
       {/* Scrollable Page Tree */}
@@ -662,6 +730,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                           fallbackIcon={
                             page.kind === 'database' ? (
                               <Table2 className="h-3.5 w-3.5" />
+                            ) : page.kind === 'canvas' ? (
+                              <PenTool className="h-3.5 w-3.5" />
                             ) : (
                               <FileText className="h-3.5 w-3.5" />
                             )
@@ -844,6 +914,31 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
       {/* Bottom Utility Rows */}
       <div className="shrink-0 space-y-0.5 border-t border-[var(--border)] px-2 py-2">
         <PWAInstallButton />
+
+        {(onOpenActivity || onOpenThemes) && (
+          <div className="grid grid-cols-2 gap-1 pb-0.5">
+            {onOpenActivity && (
+              <button
+                type="button"
+                onClick={onOpenActivity}
+                className="flex h-[28px] items-center gap-1.5 rounded-md px-2 text-[12.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <Flame className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Activity</span>
+              </button>
+            )}
+            {onOpenThemes && (
+              <button
+                type="button"
+                onClick={onOpenThemes}
+                className="flex h-[28px] items-center gap-1.5 rounded-md px-2 text-[12.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <Palette className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Themes</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <button
           type="button"

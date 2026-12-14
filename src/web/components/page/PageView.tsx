@@ -13,6 +13,9 @@ const NotionEditor = lazy(() =>
 const DatabaseSurface = lazy(() =>
   import('../database/DatabaseSurface').then((m) => ({ default: m.DatabaseSurface }))
 );
+const CanvasSurface = lazy(() =>
+  import('../canvas/CanvasSurface').then((m) => ({ default: m.CanvasSurface }))
+);
 
 interface HeadingOutlineItem {
   level: number;
@@ -54,6 +57,7 @@ interface PageViewProps {
   findTrigger?: number;
   findReplaceTrigger?: number;
   dbSearchTrigger?: number;
+  zenSpotlight?: boolean;
   onScrollChange?: (scrolled: boolean) => void;
 }
 
@@ -66,6 +70,7 @@ export const PageView: React.FC<PageViewProps> = ({
   findTrigger = 0,
   findReplaceTrigger = 0,
   dbSearchTrigger = 0,
+  zenSpotlight = false,
   onScrollChange,
 }) => {
   const { workspace, workspaceResetEpoch, isHydrating, activePage, updatePage, createPage } =
@@ -285,6 +290,14 @@ export const PageView: React.FC<PageViewProps> = ({
           </div>
         )}
 
+        {targetPage.kind === 'canvas' ? (
+          <div className="h-full min-h-0 flex-1">
+            <Suspense fallback={<PageBodyFallback />}>
+              <CanvasSurface page={targetPage} />
+            </Suspense>
+          </div>
+        ) : (
+        <>
         {/* Single-sheet unified Notion scroll: Cover -> Icon -> Title -> Properties -> Backlinks -> Body */}
         <PageHeader
           page={targetPage}
@@ -365,7 +378,10 @@ export const PageView: React.FC<PageViewProps> = ({
             </Suspense>
           </div>
         ) : (
-          <div ref={editorContainerRef} className={`${columnWidthClass} mt-4`}>
+          <div
+            ref={editorContainerRef}
+            className={`${columnWidthClass} mt-4${zenSpotlight ? ' zen-spotlight' : ''}`}
+          >
             <Suspense fallback={<PageBodyFallback />}>
               <NotionEditor
                 key={`${isSecondaryPane ? 'split' : 'main'}-${targetPage.id}-${workspaceResetEpoch}`}
@@ -388,6 +404,8 @@ export const PageView: React.FC<PageViewProps> = ({
               className={`h-[30vh] w-full ${targetPage.locked ? 'cursor-default' : 'cursor-text'}`}
             />
           </div>
+        )}
+        </>
         )}
       </ContainerTag>
     </EditorBridgeProvider>

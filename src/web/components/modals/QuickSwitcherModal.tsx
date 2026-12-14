@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Brain,
   CalendarDays,
+  CheckSquare,
   Columns2,
   Copy,
   CornerDownLeft,
   Database,
   Download,
+  FileCode2,
   FilePlus2,
+  Flame,
   FolderSync,
   Hash,
   History,
@@ -16,7 +20,9 @@ import {
   Maximize2,
   Moon,
   Network,
+  Palette,
   PanelLeft,
+  PenTool,
   Search,
   Star,
   Sun,
@@ -26,6 +32,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import { exportPageToStandaloneHtml } from '../../core/htmlExporter';
 import { exportPageToMarkdown } from '../../core/markdownCodec';
 import { triggerFileDownload } from '../../core/storage';
 import { extractPageTags, searchWorkspace, type SearchWorkspaceOptions } from '../../core/workspaceGraph';
@@ -38,6 +45,11 @@ interface QuickSwitcherModalProps {
   onClose: () => void;
   onToggleSidebar?: () => void;
   onToggleSplitPane?: () => void;
+  onToggleZenMode?: () => void;
+  onOpenTasks?: () => void;
+  onOpenFlashcards?: () => void;
+  onOpenActivity?: () => void;
+  onOpenThemes?: () => void;
   onOpenGraph?: () => void;
   onOpenHistory?: () => void;
   onOpenTemplates?: () => void;
@@ -87,6 +99,11 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
   onClose,
   onToggleSidebar,
   onToggleSplitPane,
+  onToggleZenMode,
+  onOpenTasks,
+  onOpenFlashcards,
+  onOpenActivity,
+  onOpenThemes,
   onOpenGraph,
   onOpenHistory,
   onOpenTemplates,
@@ -178,9 +195,16 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
       {
         id: 'cmd-new-db',
         label: 'New database',
-        keywords: ['create', 'table', 'board', 'kanban', 'gallery', 'calendar', 'timeline', 'chart'],
+        keywords: ['create', 'table', 'board', 'kanban', 'gallery', 'calendar', 'timeline', 'chart', 'form'],
         icon: <Database className="h-4 w-4 text-[var(--muted-foreground)]" />,
         run: () => createPage({ kind: 'database', title: 'Untitled Database' }),
+      },
+      {
+        id: 'cmd-new-canvas',
+        label: 'New spatial whiteboard canvas',
+        keywords: ['create', 'canvas', 'whiteboard', 'board', 'sticky', 'draw', 'diagram'],
+        icon: <PenTool className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: () => createPage({ kind: 'canvas', title: 'Untitled Canvas' }),
       },
       {
         id: 'cmd-toggle-theme',
@@ -196,6 +220,54 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
       },
     ];
 
+    if (onOpenTasks) {
+      list.push({
+        id: 'cmd-tasks',
+        label: 'Open Global Task Hub',
+        keywords: ['tasks', 'todo', 'checklist', 'recurring', 'due', 'daily', 'weekly'],
+        shortcut: 'Ctrl+Shift+T',
+        icon: <CheckSquare className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenTasks,
+      });
+    }
+    if (onOpenFlashcards) {
+      list.push({
+        id: 'cmd-flashcards',
+        label: 'Study Spaced Repetition Flashcards (SM-2)',
+        keywords: ['flashcards', 'study', 'anki', 'sm2', 'review', 'memory', 'quiz'],
+        shortcut: 'Ctrl+Shift+F',
+        icon: <Brain className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenFlashcards,
+      });
+    }
+    if (onToggleZenMode) {
+      list.push({
+        id: 'cmd-zen-mode',
+        label: 'Toggle Focus / Zen Writing Mode',
+        keywords: ['zen', 'focus', 'distraction', 'writing', 'spotlight'],
+        shortcut: 'Ctrl+Shift+Z',
+        icon: <Maximize2 className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onToggleZenMode,
+      });
+    }
+    if (onOpenActivity) {
+      list.push({
+        id: 'cmd-activity',
+        label: 'Open Activity Heatmap & Streaks',
+        keywords: ['activity', 'heatmap', 'streaks', 'stats', 'words', 'calendar'],
+        icon: <Flame className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenActivity,
+      });
+    }
+    if (onOpenThemes) {
+      list.push({
+        id: 'cmd-themes',
+        label: 'Open Theme Studio',
+        keywords: ['theme', 'studio', 'sepia', 'oled', 'nord', 'tokyo', 'accent', 'color'],
+        icon: <Palette className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenThemes,
+      });
+    }
     if (onOpenGraph) {
       list.push({
         id: 'cmd-graph',
@@ -290,6 +362,25 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
               }
             );
           },
+        },
+        {
+          id: 'cmd-export-html',
+          label: 'Publish current page as self-contained HTML',
+          keywords: ['publish', 'html', 'static', 'website', 'export', 'share'],
+          icon: <FileCode2 className="h-4 w-4 text-[var(--muted-foreground)]" />,
+          run: () => {
+            const html = exportPageToStandaloneHtml(activePage, {
+              syncedBlocks: workspace.syncedBlocks,
+              workspaceName: workspace.workspaceName,
+            });
+            const safeName =
+              (activePage.title || 'Untitled').replace(/[<>:"/\\|?*]/g, '').trim() || 'Untitled';
+            void triggerFileDownload(`${safeName}.html`, html, 'text/html;charset=utf-8').then(
+              (ok) => {
+                if (ok) showToast(`Published "${safeName}.html"`);
+              }
+            );
+          },
         }
       );
     }
@@ -344,12 +435,19 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
     showToast,
     onToggleSidebar,
     onToggleSplitPane,
+    onToggleZenMode,
+    onOpenTasks,
+    onOpenFlashcards,
+    onOpenActivity,
+    onOpenThemes,
     onOpenGraph,
     onOpenHistory,
     onOpenTemplates,
     onOpenTrash,
     onOpenLocalSync,
     onOpenShortcuts,
+    workspace.syncedBlocks,
+    workspace.workspaceName,
   ]);
 
   const matchedCommands = useMemo(() => {
@@ -563,6 +661,12 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
                             <span className="inline-flex items-center gap-0.5 rounded bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] border border-[var(--border)]">
                               <Table2 className="h-2.5 w-2.5" />
                               Database
+                            </span>
+                          )}
+                          {hit.kind === 'canvas' && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] border border-[var(--border)]">
+                              <PenTool className="h-2.5 w-2.5" />
+                              Canvas
                             </span>
                           )}
                         </div>

@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Calendar, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Calendar, ChevronLeft, ChevronRight, GitBranch, Plus, X } from 'lucide-react';
 import type { DatabaseColumn, DatabaseSchema, DatabaseView, PageRecord } from '../../types';
 import {
   computeTimelineItems,
@@ -18,6 +18,7 @@ interface TimelineViewProps {
   readOnly?: boolean;
   onOpenRow: (rowId: string) => void;
   onUpdateRowDate: (rowId: string, columnId: string, nextIso: string) => void;
+  onUpdateDependencies?: (rowId: string, blockedByRowIds: string[]) => void;
   onAddDateColumn: () => void;
 }
 
@@ -32,12 +33,54 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   readOnly = false,
   onOpenRow,
   onUpdateRowDate,
+  onUpdateDependencies,
   onAddDateColumn,
 }) => {
+  const [depPickerRowId, setDepPickerRowId] = useState<string | null>(null);
   const model = useMemo(
     () => computeTimelineItems(rows, dateColumn, endDateColumn, db.columns),
     [rows, dateColumn, endDateColumn, db.columns]
   );
+
+  const barGeometry = useMemo(() => {
+    const map = new Map<string, { left: number; right: number; centerY: number }>();
+    model.items.forEach((item, idx) => {
+      const startOffset = (item.startMs - model.minMs) / DAY_MS;
+      const barLeft = startOffset * DAY_COL_WIDTH + 3;
+      const barWidth = Math.max(DAY_COL_WIDTH * 1.4, item.durationDays * DAY_COL_WIDTH - 6);
+      map.set(item.row.id, {
+        left: barLeft,
+        right: barLeft + barWidth,
+        centerY: idx * 40 + 20,
+      });
+    });
+    return map;
+  }, [model]);
+
+  const dependencyPaths = useMemo(() => {
+    const paths: Array<{ id: string; d: string }> = [];
+    for (const item of model.items) {
+      const targetGeo = barGeometry.get(item.row.id);
+      if (!targetGeo || !item.row.blockedByRowIds?.length) continue;
+      for (const predId of item.row.blockedByRowIds) {
+        const srcGeo = barGeometry.get(predId);
+        if (!srcGeo) continue;
+        const x1 = srcGeo.right;
+        const y1 = srcGeo.centerY;
+        const x2 = targetGeo.left;
+        const y2 = targetGeo.centerY;
+        const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
+        const d =
+          x2 >= x1 + 8
+            ? `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2 - 2} ${y2}`
+            : `M ${x1} ${y1} C ${x1 + 26} ${y1}, ${x1 + 26} ${(y1 + y2) / 2}, ${(x1 + x2) / 2} ${
+                (y1 + y2) / 2
+              } S ${x2 - 26} ${y2}, ${x2 - 2} ${y2}`;
+        paths.push({ id: `${predId}->${item.row.id}`, d });
+      }
+    }
+    return paths;
+  }, [barGeometry, model.items]);
 
   const statusCol = useMemo(
     () => db.columns.find((c) => c.type === 'status' || c.type === 'select'),
@@ -113,19 +156,93 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                 No scheduled items
               </div>
             ) : (
-              model.items.map((item) => (
-                <button
-                  key={`tl-label-${item.row.id}`}
-                  type="button"
-                  onClick={() => onOpenRow(item.row.id)}
-                  className="flex h-10 w-full items-center gap-2 border-b border-[var(--border)]/60 px-3 text-left text-[12.5px] text-[var(--foreground)] last:border-b-0 hover:bg-[var(--surface-hover)]/60"
-                >
-                  <PageIcon icon={item.row.icon} className="h-3.5 w-3.5 shrink-0 text-sm" />
-                  <span className="min-w-0 flex-1 truncate font-medium">
-                    {item.row.title || 'Untitled'}
-                  </span>
-                </button>
-              ))
+              model.items.map((item) => {
+                const deps = item.row.blockedByRowIds ?? [];
+                const isDepOpen = depPickerRowId === item.row.id;
+                return (
+                  <div
+                    key={`tl-label-${item.row.id}`}
+                    className="group/tlrow relative flex h-10 w-full items-center gap-1.5 border-b border-[var(--border)]/60 px-2.5 text-left text-[12.5px] text-[var(--foreground)] last:border-b-0 hover:bg-[var(--surface-hover)]/60"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenRow(item.row.id)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <PageIcon icon={item.row.icon} className="h-3.5 w-3.5 shrink-0 text-sm" />
+                      <span className="min-w-0 flex-1 truncate font-medium">
+                        {item.row.title || 'Untitled'}
+                      </span>
+                    </button>
+                    {!readOnly && onUpdateDependencies && (
+                      <button
+                        type="button"
+                        title={
+                          deps.length > 0
+                            ? `Blocked by ${deps.length} item${deps.length === 1 ? '' : 's'}`
+                            : 'Link dependency'
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDepPickerRowId((cur) => (cur === item.row.id ? null : item.row.id));
+                        }}
+                        className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] transition-opacity ${
+                          deps.length > 0
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 opacity-100'
+                            : 'text-[var(--muted-foreground)] opacity-0 group-hover/tlrow:opacity-100 hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        <GitBranch className="h-3 w-3" />
+                        {deps.length > 0 && <span>{deps.length}</span>}
+                      </button>
+                    )}
+                    {isDepOpen && onUpdateDependencies && (
+                      <div className="absolute left-2 top-9 z-40 w-56 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-2 text-xs shadow-lg">
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                            Blocked by (Dependencies)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDepPickerRowId(null)}
+                            className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                          {model.items
+                            .filter((cand) => cand.row.id !== item.row.id)
+                            .map((cand) => {
+                              const checked = deps.includes(cand.row.id);
+                              return (
+                                <label
+                                  key={cand.row.id}
+                                  className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-[var(--surface-hover)]"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => {
+                                      const next = checked
+                                        ? deps.filter((id) => id !== cand.row.id)
+                                        : [...deps, cand.row.id];
+                                      onUpdateDependencies(item.row.id, next);
+                                    }}
+                                    className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                                  />
+                                  <span className="truncate text-[var(--foreground)]">
+                                    {cand.row.title || 'Untitled'}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
             )}
           </div>
 
@@ -175,6 +292,41 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   style={{ left: todayOffsetDays * DAY_COL_WIDTH + DAY_COL_WIDTH / 2 }}
                   className="pointer-events-none absolute bottom-0 top-0 z-10 w-[1.5px] bg-[#E03E3E]/80"
                 />
+              )}
+
+              {/* Dependency Arrow SVG Overlay */}
+              {dependencyPaths.length > 0 && (
+                <svg
+                  aria-hidden="true"
+                  width={gridWidth}
+                  height={Math.max(40, model.items.length * 40)}
+                  className="pointer-events-none absolute inset-0 z-10 overflow-visible"
+                >
+                  <defs>
+                    <marker
+                      id="folio-timeline-dep-arrow"
+                      markerWidth="8"
+                      markerHeight="6"
+                      refX="7"
+                      refY="3"
+                      orient="auto"
+                    >
+                      <polygon points="0 0, 8 3, 0 6" fill="#D9730D" />
+                    </marker>
+                  </defs>
+                  {dependencyPaths.map((p) => (
+                    <path
+                      key={p.id}
+                      d={p.d}
+                      fill="none"
+                      stroke="#D9730D"
+                      strokeWidth="1.75"
+                      strokeOpacity="0.82"
+                      strokeDasharray="4 2"
+                      markerEnd="url(#folio-timeline-dep-arrow)"
+                    />
+                  ))}
+                </svg>
               )}
 
               {model.items.length === 0 ? (

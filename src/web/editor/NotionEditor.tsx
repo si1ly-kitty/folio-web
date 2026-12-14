@@ -36,6 +36,7 @@ import {
   List,
   ListOrdered,
   ListTree,
+  Mic,
   Minus,
   Palette,
   Plus,
@@ -59,6 +60,7 @@ import { saveAssetBlob } from '../core/storage';
 import { useWorkspaceActions } from '../store/WorkspaceContext';
 import { PageIcon } from '../components/common/EmojiPicker';
 import {
+  AudioNoteExtension,
   BlockColorExtension,
   BookmarkExtension,
   CalloutExtension,
@@ -73,6 +75,8 @@ import {
   MermaidBlockExtension,
   NotionCodeBlockExtension,
   NotionImageExtension,
+  PdfEmbedExtension,
+  SectionEmbedExtension,
   SimpleTableExtension,
   SyncedBlockExtension,
   TableOfContentsExtension,
@@ -468,9 +472,60 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Layout',
         label: 'Synced block',
         description: 'Reusable block synced live across pages',
-        keywords: ['synced', 'sync', 'reuse', 'shared', 'mirror', 'transclude'],
+        keywords: ['synced', 'sync', 'reuse', 'shared', 'mirror'],
         icon: <RefreshCw className="h-4 w-4 text-[#D44C47]" />,
         run: (_ed, _upload, _createDb, _createSubPage, insertSynced) => insertSynced(),
+      },
+      {
+        id: 'section-embed',
+        category: 'Media & Embeds',
+        label: 'Section Embed ([[Page#Heading]])',
+        description: 'Live transclusion of a heading section from another page',
+        keywords: ['embed', 'transclude', 'section', 'heading', 'live', 'quote'],
+        icon: <Link2 className="h-4 w-4 text-[var(--accent)]" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'sectionEmbed',
+              attrs: { pageId: '', heading: '' },
+            })
+            .run(),
+      },
+      {
+        id: 'audio-voice-note',
+        category: 'Media & Embeds',
+        label: 'Voice Note / Audio',
+        description: 'Record offline microphone memo or upload local audio',
+        keywords: ['voice', 'audio', 'mic', 'record', 'sound', 'memo'],
+        icon: <Mic className="h-4 w-4 text-rose-500" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'audioNote',
+              attrs: { src: '', title: 'Voice Note', durationSec: 0 },
+            })
+            .run(),
+      },
+      {
+        id: 'pdf-viewer',
+        category: 'Media & Embeds',
+        label: 'PDF Viewer & Highlights',
+        description: 'View local PDF offline and capture cited highlight quotes',
+        keywords: ['pdf', 'document', 'highlight', 'quote', 'reader'],
+        icon: <FileText className="h-4 w-4 text-red-500" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'pdfEmbed',
+              attrs: { src: '', title: 'Local PDF Document' },
+            })
+            .run(),
       },
       {
         id: 'simple-table',
@@ -658,6 +713,9 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
       MathBlockExtension,
       MermaidBlockExtension,
       SyncedBlockExtension,
+      SectionEmbedExtension,
+      AudioNoteExtension,
+      PdfEmbedExtension,
       ColumnExtension,
       ColumnListExtension,
       FindHighlightExtension,

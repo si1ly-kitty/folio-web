@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  DatabaseAutomationRule,
   DatabaseColumn,
   DatabaseRowTemplate,
   DatabaseSchema,
@@ -12,12 +13,16 @@ import type {
   RichDocNode,
   SyncedBlockRecord,
   ThemeMode,
+  ThemePreset,
   WorkspaceData,
 } from '../types';
+import { applyDatabaseAutomations } from '../core/automationEngine';
 import type { BulkImportResult } from '../core/bulkImporter';
+import { reviewFlashcardSM2, type SM2Quality } from '../core/flashcardEngine';
 import { createSnapshotFromPage, savePageSnapshot } from '../core/historyEngine';
 import { extractWikilinkTargets, importMarkdownToPageDraft } from '../core/markdownCodec';
 import { createSeedWorkspace } from '../core/seedWorkspace';
+import { formatLocalIsoDate, toggleTaskInDoc } from '../core/taskHubEngine';
 import {
   isQtDesktopEnvironment,
   qtChooseSyncFolder,
@@ -135,7 +140,7 @@ function remapInlineDbIdsInDoc(doc: RichDocNode, idMap: Map<string, string>): Ri
 
 export interface CreatePageOptions {
   parentId?: string | null;
-  kind?: 'page' | 'database';
+  kind?: 'page' | 'database' | 'canvas';
   title?: string;
   icon?: string;
   templateId?: string;
@@ -191,6 +196,19 @@ export interface WorkspaceActionsValue {
   addDatabaseTemplate: (databaseId: string, template: Omit<DatabaseRowTemplate, 'id'>) => string;
   deleteDatabaseTemplate: (databaseId: string, templateId: string) => void;
   addDatabaseRowFromTemplate: (databaseId: string, templateId: string) => string | null;
+  addDatabaseAutomation: (databaseId: string, rule: Omit<DatabaseAutomationRule, 'id'>) => string;
+  toggleDatabaseAutomation: (databaseId: string, ruleId: string) => void;
+  deleteDatabaseAutomation: (databaseId: string, ruleId: string) => void;
+  addDatabaseSubItem: (databaseId: string, parentRowId: string, title?: string) => string;
+  updateRowDependencies: (rowId: string, blockedByRowIds: string[]) => void;
+  toggleWorkspaceTask: (
+    pageId: string,
+    taskIndex: number,
+    nextChecked: boolean,
+    rescheduleRecurring?: boolean
+  ) => void;
+  reviewFlashcard: (cardId: string, quality: SM2Quality) => void;
+  resetFlashcardProgress: () => void;
   createSyncedBlock: (title?: string, initialMarkdown?: string) => string;
   updateSyncedBlock: (syncId: string, patch: Partial<Pick<SyncedBlockRecord, 'title' | 'markdown'>>) => void;
   openOrCreateDailyNote: (dateIso?: string) => string;
@@ -202,6 +220,9 @@ export interface WorkspaceActionsValue {
   unlockVault: (passphrase: string) => Promise<void>;
   disableVaultEncryption: (passphrase: string) => Promise<void>;
   setThemeMode: (mode: ThemeMode) => void;
+  setThemePreset: (preset: ThemePreset) => void;
+  setAccentColor: (hex: string) => void;
+  setWritingGoalWords: (words: number) => void;
   toggleThemeQuick: () => void;
   importWorkspaceData: (
     data: WorkspaceData,
@@ -400,6 +421,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const metaChanged =
       prev.activePageId !== current.activePageId ||
       prev.themeMode !== current.themeMode ||
+      prev.themePreset !== current.themePreset ||
+      prev.accentColor !== current.accentColor ||
+      prev.writingGoalWords !== current.writingGoalWords ||
+      prev.flashcardProgress !== current.flashcardProgress ||
+      prev.dailyActivity !== current.dailyActivity ||
       prev.workspaceName !== current.workspaceName ||
       prev.version !== current.version;
 
@@ -426,6 +452,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           workspaceName: current.workspaceName,
           activePageId: current.activePageId,
           themeMode: current.themeMode,
+          themePreset: current.themePreset ?? 'default',
+          accentColor: current.accentColor ?? '',
+          writingGoalWords: current.writingGoalWords ?? 500,
+          flashcardProgress: current.flashcardProgress ?? {},
+          dailyActivity: current.dailyActivity ?? {},
         },
       },
       current
@@ -574,8 +605,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  const themePreset: ThemePreset = workspace.themePreset ?? 'default';
   const resolvedDark =
-    workspace.themeMode === 'dark' || (workspace.themeMode === 'auto' && systemDark);
+    themePreset === 'oled' || themePreset === 'nord' || themePreset === 'tokyo'
+      ? true
+      : themePreset === 'sepia'
+      ? false
+      : workspace.themeMode === 'dark' || (workspace.themeMode === 'auto' && systemDark);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -584,23 +620,52 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } else {
       root.classList.remove('dark');
     }
+    if (themePreset !== 'default') {
+      root.dataset.themePreset = themePreset;
+    } else {
+      delete root.dataset.themePreset;
+    }
+    const accent = workspace.accentColor ?? '';
+    if (/^#[0-9a-fA-F]{6}$/.test(accent)) {
+      root.style.setProperty('--accent', accent);
+      root.style.setProperty('--accent-hover', accent);
+    } else {
+      root.style.removeProperty('--accent');
+      root.style.removeProperty('--accent-hover');
+    }
     try {
       localStorage.setItem('folio_theme_dark_cache', resolvedDark ? '1' : '0');
       localStorage.setItem('folio_theme_mode_cache', workspace.themeMode);
+      localStorage.setItem('folio_theme_preset_cache', themePreset);
     } catch {
       // ignore storage errors
     }
     const schemeMeta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
     if (schemeMeta) {
       schemeMeta.content =
-        workspace.themeMode === 'auto' ? 'light dark' : workspace.themeMode;
+        workspace.themeMode === 'auto' && themePreset === 'default'
+          ? 'light dark'
+          : resolvedDark
+          ? 'dark'
+          : 'light';
     }
     const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (themeMeta) {
-      themeMeta.content = resolvedDark ? '#191919' : '#FFFFFF';
+      themeMeta.content =
+        themePreset === 'oled'
+          ? '#000000'
+          : themePreset === 'sepia'
+          ? '#FBF7F0'
+          : themePreset === 'nord'
+          ? '#2E3440'
+          : themePreset === 'tokyo'
+          ? '#1A1B26'
+          : resolvedDark
+          ? '#191919'
+          : '#FFFFFF';
     }
     void qtNotifyThemeChanged(resolvedDark);
-  }, [resolvedDark, workspace.themeMode]);
+  }, [resolvedDark, workspace.themeMode, themePreset, workspace.accentColor]);
 
   // Update browser tab title dynamically
   const activePage = workspace.pages[workspace.activePageId] ?? null;
@@ -863,19 +928,48 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           parentId: opts.parentId ?? null,
           databaseId: null,
           kind,
-          title: opts.title ?? tpl?.name ?? (kind === 'database' ? 'Untitled Database' : 'Untitled'),
-          icon: opts.icon ?? tpl?.icon ?? (kind === 'database' ? '🗂️' : ''),
+          title:
+            opts.title ??
+            tpl?.name ??
+            (kind === 'database'
+              ? 'Untitled Database'
+              : kind === 'canvas'
+              ? 'Untitled Canvas'
+              : 'Untitled'),
+          icon:
+            opts.icon ??
+            tpl?.icon ??
+            (kind === 'database' ? '🗂️' : kind === 'canvas' ? '🎨' : ''),
           cover: tpl?.cover ? structuredClone(tpl.cover) : null,
           favorite: false,
           locked: false,
           fontStyle: tpl?.fontStyle ?? 'default',
           smallText: false,
-          fullWidth: kind === 'database',
+          fullWidth: kind === 'database' || kind === 'canvas',
           pageProperties: tpl?.pageProperties ? structuredClone(tpl.pageProperties) : [],
           dbValues: linkedDbId ? { _linkedDatabaseId: linkedDbId } : {},
           content: tpl?.content
             ? structuredClone(tpl.content)
             : { type: 'doc', content: [{ type: 'paragraph' }] },
+          canvas:
+            kind === 'canvas'
+              ? {
+                  nodes: [
+                    {
+                      id: makeId('cn'),
+                      type: 'sticky',
+                      x: 120,
+                      y: 100,
+                      width: 240,
+                      height: 150,
+                      text: 'Double-click to edit note, or use the toolbar to embed Folio pages and draw arrows.',
+                      color: 'yellow',
+                    },
+                  ],
+                  edges: [],
+                  strokes: [],
+                }
+              : undefined,
           trashedAt: null,
           createdAt: now,
           updatedAt: now,
@@ -1082,10 +1176,21 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
 
+        const todayKey = formatLocalIsoDate(new Date());
+        const shouldBumpActivity =
+          patch.content !== undefined || patch.title !== undefined || patch.canvas !== undefined;
+        const nextDailyActivity = shouldBumpActivity
+          ? {
+              ...(prev.dailyActivity ?? {}),
+              [todayKey]: ((prev.dailyActivity ?? {})[todayKey] ?? 0) + 1,
+            }
+          : prev.dailyActivity;
+
         return {
           ...prev,
           pages: nextPages,
           databases: nextDatabases,
+          dailyActivity: nextDailyActivity,
         };
       }, recordUndo);
     },
@@ -1480,12 +1585,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     (databaseId: string, initialValues: Record<string, PropertyValue> = {}, title = 'Untitled'): string => {
       const rowId = makeId('row');
       const now = Date.now();
+      let firedNames: string[] = [];
       commitWorkspace((prev) => {
         const db = prev.databases[databaseId];
         if (!db) return prev;
         const ownerPage = Object.values(prev.pages).find(
           (p) => p.dbValues._linkedDatabaseId === databaseId
         );
+        const autoRes = applyDatabaseAutomations(db, initialValues, null, true);
+        firedNames = autoRes.triggeredRules;
         const newRow: PageRecord = {
           id: rowId,
           parentId: ownerPage?.id ?? prev.activePageId ?? null,
@@ -1500,13 +1608,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           smallText: false,
           fullWidth: false,
           pageProperties: [],
-          dbValues: { ...initialValues },
+          dbValues: { ...autoRes.nextValues },
           content: { type: 'doc', content: [{ type: 'paragraph' }] },
           trashedAt: null,
           createdAt: now,
           updatedAt: now,
           order: db.rowIds.length,
         };
+        const todayKey = formatLocalIsoDate(new Date());
         return {
           ...prev,
           pages: { ...prev.pages, [rowId]: newRow },
@@ -1514,19 +1623,32 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ...prev.databases,
             [databaseId]: { ...db, rowIds: [...db.rowIds, rowId] },
           },
+          dailyActivity: {
+            ...(prev.dailyActivity ?? {}),
+            [todayKey]: ((prev.dailyActivity ?? {})[todayKey] ?? 0) + 1,
+          },
         };
       }, true);
+      if (firedNames.length > 0) {
+        showToast(`Automation ran: ${firedNames[0]}`);
+      }
       return rowId;
     },
-    [commitWorkspace]
+    [commitWorkspace, showToast]
   );
 
   const updateDatabaseRowValue = useCallback(
     (rowId: string, columnId: string, value: PropertyValue) => {
       const recordUndo = typeof value === 'boolean' || Array.isArray(value);
+      let firedNames: string[] = [];
       commitWorkspace((prev) => {
         const row = prev.pages[rowId];
         if (!row) return prev;
+        const todayKey = formatLocalIsoDate(new Date());
+        const nextDailyActivity = {
+          ...(prev.dailyActivity ?? {}),
+          [todayKey]: ((prev.dailyActivity ?? {})[todayKey] ?? 0) + 1,
+        };
         if (columnId === 'title') {
           return {
             ...prev,
@@ -1534,7 +1656,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               ...prev.pages,
               [rowId]: { ...row, title: String(value ?? ''), updatedAt: Date.now() },
             },
+            dailyActivity: nextDailyActivity,
           };
+        }
+        let nextValues: Record<string, PropertyValue> = { ...row.dbValues, [columnId]: value };
+        const db = row.databaseId ? prev.databases[row.databaseId] : undefined;
+        if (db && db.automations && db.automations.length > 0) {
+          const autoRes = applyDatabaseAutomations(db, nextValues, columnId, false);
+          nextValues = autoRes.nextValues;
+          firedNames = autoRes.triggeredRules;
         }
         return {
           ...prev,
@@ -1542,14 +1672,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ...prev.pages,
             [rowId]: {
               ...row,
-              dbValues: { ...row.dbValues, [columnId]: value },
+              dbValues: nextValues,
               updatedAt: Date.now(),
             },
           },
+          dailyActivity: nextDailyActivity,
         };
       }, recordUndo);
+      if (firedNames.length > 0) {
+        showToast(`Automation ran: ${firedNames[0]}`);
+      }
     },
-    [commitWorkspace]
+    [commitWorkspace, showToast]
   );
 
   const updateDatabaseRowValues = useCallback(
@@ -2473,6 +2607,239 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return false;
   }, [nav, workspace.pages]);
 
+  const addDatabaseAutomation = useCallback(
+    (databaseId: string, rule: Omit<DatabaseAutomationRule, 'id'>): string => {
+      const ruleId = makeId('auto');
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        if (!db) return prev;
+        const nextRule: DatabaseAutomationRule = { ...rule, id: ruleId };
+        return {
+          ...prev,
+          databases: {
+            ...prev.databases,
+            [databaseId]: {
+              ...db,
+              automations: [...(db.automations ?? []), nextRule],
+            },
+          },
+        };
+      }, true);
+      showToast(`Automation "${rule.name}" added`);
+      return ruleId;
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const toggleDatabaseAutomation = useCallback(
+    (databaseId: string, ruleId: string) => {
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        if (!db || !db.automations) return prev;
+        return {
+          ...prev,
+          databases: {
+            ...prev.databases,
+            [databaseId]: {
+              ...db,
+              automations: db.automations.map((r) =>
+                r.id === ruleId ? { ...r, enabled: !r.enabled } : r
+              ),
+            },
+          },
+        };
+      }, true);
+    },
+    [commitWorkspace]
+  );
+
+  const deleteDatabaseAutomation = useCallback(
+    (databaseId: string, ruleId: string) => {
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        if (!db || !db.automations) return prev;
+        return {
+          ...prev,
+          databases: {
+            ...prev.databases,
+            [databaseId]: {
+              ...db,
+              automations: db.automations.filter((r) => r.id !== ruleId),
+            },
+          },
+        };
+      }, true);
+      showToast('Automation deleted');
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const addDatabaseSubItem = useCallback(
+    (databaseId: string, parentRowId: string, title = 'New sub-item'): string => {
+      const rowId = makeId('row');
+      const now = Date.now();
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        const parentRow = prev.pages[parentRowId];
+        if (!db || !parentRow) return prev;
+        const ownerPage = Object.values(prev.pages).find(
+          (p) => p.dbValues._linkedDatabaseId === databaseId
+        );
+        const newRow: PageRecord = {
+          id: rowId,
+          parentId: ownerPage?.id ?? prev.activePageId ?? null,
+          databaseId,
+          parentRowId,
+          kind: 'page',
+          title,
+          icon: '↳',
+          cover: null,
+          favorite: false,
+          locked: false,
+          fontStyle: 'default',
+          smallText: false,
+          fullWidth: false,
+          pageProperties: [],
+          dbValues: {
+            ...(parentRow.dbValues.status ? { status: parentRow.dbValues.status } : {}),
+          },
+          content: { type: 'doc', content: [{ type: 'paragraph' }] },
+          trashedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          order: db.rowIds.length,
+        };
+        return {
+          ...prev,
+          pages: { ...prev.pages, [rowId]: newRow },
+          databases: {
+            ...prev.databases,
+            [databaseId]: { ...db, rowIds: [...db.rowIds, rowId] },
+          },
+        };
+      }, true);
+      return rowId;
+    },
+    [commitWorkspace]
+  );
+
+  const updateRowDependencies = useCallback(
+    (rowId: string, blockedByRowIds: string[]) => {
+      const deduped = Array.from(new Set(blockedByRowIds.filter((id) => id && id !== rowId)));
+      commitWorkspace((prev) => {
+        const row = prev.pages[rowId];
+        if (!row) return prev;
+        return {
+          ...prev,
+          pages: {
+            ...prev.pages,
+            [rowId]: {
+              ...row,
+              blockedByRowIds: deduped,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      }, true);
+    },
+    [commitWorkspace]
+  );
+
+  const toggleWorkspaceTask = useCallback(
+    (pageId: string, taskIndex: number, nextChecked: boolean, rescheduleRecurring = false) => {
+      commitWorkspace((prev) => {
+        const page = prev.pages[pageId];
+        if (!page) return prev;
+        const nextDoc = toggleTaskInDoc(page.content, taskIndex, nextChecked, {
+          rescheduleRecurring,
+        });
+        const todayKey = formatLocalIsoDate(new Date());
+        return {
+          ...prev,
+          pages: {
+            ...prev.pages,
+            [pageId]: {
+              ...page,
+              content: nextDoc,
+              updatedAt: Date.now(),
+            },
+          },
+          dailyActivity: {
+            ...(prev.dailyActivity ?? {}),
+            [todayKey]: ((prev.dailyActivity ?? {})[todayKey] ?? 0) + 1,
+          },
+        };
+      }, true);
+      if (nextChecked && rescheduleRecurring) {
+        showToast('Recurring task advanced to next cycle');
+      }
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const reviewFlashcard = useCallback(
+    (cardId: string, quality: SM2Quality) => {
+      commitWorkspace((prev) => {
+        const currentProgress = prev.flashcardProgress ?? {};
+        const nextState = reviewFlashcardSM2(currentProgress[cardId], quality);
+        const todayKey = formatLocalIsoDate(new Date());
+        return {
+          ...prev,
+          flashcardProgress: {
+            ...currentProgress,
+            [cardId]: nextState,
+          },
+          dailyActivity: {
+            ...(prev.dailyActivity ?? {}),
+            [todayKey]: ((prev.dailyActivity ?? {})[todayKey] ?? 0) + 1,
+          },
+        };
+      }, false);
+    },
+    [commitWorkspace]
+  );
+
+  const resetFlashcardProgress = useCallback(() => {
+    commitWorkspace((prev) => ({
+      ...prev,
+      flashcardProgress: {},
+    }), true);
+    showToast('Flashcard schedule reset');
+  }, [commitWorkspace, showToast]);
+
+  const setThemePreset = useCallback(
+    (preset: ThemePreset) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        themePreset: preset,
+      }), false);
+    },
+    [commitWorkspace]
+  );
+
+  const setAccentColor = useCallback(
+    (hex: string) => {
+      const cleaned = hex.trim();
+      if (cleaned !== '' && !/^#[0-9a-fA-F]{6}$/.test(cleaned)) return;
+      commitWorkspace((prev) => ({
+        ...prev,
+        accentColor: cleaned,
+      }), false);
+    },
+    [commitWorkspace]
+  );
+
+  const setWritingGoalWords = useCallback(
+    (words: number) => {
+      const clamped = Math.max(50, Math.min(50000, Math.round(words || 500)));
+      commitWorkspace((prev) => ({
+        ...prev,
+        writingGoalWords: clamped,
+      }), false);
+    },
+    [commitWorkspace]
+  );
+
   const actionsValue = useMemo<WorkspaceActionsValue>(
     () => ({
       setSidePeekPageId,
@@ -2508,6 +2875,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       addDatabaseTemplate,
       deleteDatabaseTemplate,
       addDatabaseRowFromTemplate,
+      addDatabaseAutomation,
+      toggleDatabaseAutomation,
+      deleteDatabaseAutomation,
+      addDatabaseSubItem,
+      updateRowDependencies,
+      toggleWorkspaceTask,
+      reviewFlashcard,
+      resetFlashcardProgress,
       createSyncedBlock,
       updateSyncedBlock,
       openOrCreateDailyNote,
@@ -2519,6 +2894,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unlockVault,
       disableVaultEncryption,
       setThemeMode,
+      setThemePreset,
+      setAccentColor,
+      setWritingGoalWords,
       toggleThemeQuick,
       importWorkspaceData,
       importMarkdownText,
@@ -2563,6 +2941,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       addDatabaseTemplate,
       deleteDatabaseTemplate,
       addDatabaseRowFromTemplate,
+      addDatabaseAutomation,
+      toggleDatabaseAutomation,
+      deleteDatabaseAutomation,
+      addDatabaseSubItem,
+      updateRowDependencies,
+      toggleWorkspaceTask,
+      reviewFlashcard,
+      resetFlashcardProgress,
       createSyncedBlock,
       updateSyncedBlock,
       openOrCreateDailyNote,
@@ -2574,6 +2960,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unlockVault,
       disableVaultEncryption,
       setThemeMode,
+      setThemePreset,
+      setAccentColor,
+      setWritingGoalWords,
       toggleThemeQuick,
       importWorkspaceData,
       importMarkdownText,

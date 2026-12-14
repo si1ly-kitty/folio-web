@@ -13,7 +13,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ClipboardList,
   Copy,
+  CornerDownRight,
   Download,
   FileText,
   Filter,
@@ -42,8 +44,11 @@ import {
   Upload,
   WrapText,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
+  AutomationActionType,
+  AutomationTriggerType,
   ColumnAggregation,
   DatabaseColumn,
   DatabaseFilter,
@@ -78,6 +83,7 @@ import { useWorkspace } from '../../store/WorkspaceContext';
 import { AssetImage } from '../common/AssetImage';
 import { EmojiPicker, PageIcon } from '../common/EmojiPicker';
 import { ChartView } from './ChartView';
+import { FormView } from './FormView';
 import { PropertyCell } from './PropertyCell';
 import { TimelineView } from './TimelineView';
 
@@ -173,6 +179,7 @@ function viewIcon(type: DatabaseViewType): React.ReactNode {
   if (type === 'calendar') return <Calendar className="h-3.5 w-3.5" />;
   if (type === 'timeline') return <GanttChart className="h-3.5 w-3.5" />;
   if (type === 'chart') return <BarChart3 className="h-3.5 w-3.5" />;
+  if (type === 'form') return <ClipboardList className="h-3.5 w-3.5" />;
   return <Table2 className="h-3.5 w-3.5" />;
 }
 
@@ -418,6 +425,11 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
     addDatabaseTemplate,
     deleteDatabaseTemplate,
     addDatabaseRowFromTemplate,
+    addDatabaseAutomation,
+    toggleDatabaseAutomation,
+    deleteDatabaseAutomation,
+    addDatabaseSubItem,
+    updateRowDependencies,
     duplicatePage,
     updatePage,
     trashPage,
@@ -431,6 +443,15 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
   const [filterBarOpen, setFilterBarOpen] = useState(false);
   const [sortBarOpen, setSortBarOpen] = useState(false);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
+  const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [autoName, setAutoName] = useState('');
+  const [autoTriggerType, setAutoTriggerType] = useState<AutomationTriggerType>('propertyEquals');
+  const [autoTriggerCol, setAutoTriggerCol] = useState('');
+  const [autoTriggerVal, setAutoTriggerVal] = useState('Done');
+  const [autoActionType, setAutoActionType] = useState<AutomationActionType>('setProperty');
+  const [autoActionCol, setAutoActionCol] = useState('');
+  const [autoActionVal, setAutoActionVal] = useState('true');
+  const [collapsedSubParents, setCollapsedSubParents] = useState<Record<string, boolean>>({});
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [creatingTemplate, setCreatingTemplate] = useState(false);
   const [tplName, setTplName] = useState('');
@@ -481,6 +502,39 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
       searchInputRef.current?.select();
     });
   }, [searchTrigger]);
+
+  const anyDbPopoverOpen =
+    automationsOpen ||
+    addViewMenuOpen ||
+    propsMenuOpen ||
+    groupMenuOpen ||
+    dbMoreMenuOpen ||
+    newMenuOpen ||
+    addColMenuOpen ||
+    Boolean(viewMenuState) ||
+    Boolean(colMenuState) ||
+    Boolean(rowIconPicker);
+
+  useEffect(() => {
+    if (!anyDbPopoverOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setAutomationsOpen(false);
+        setAddViewMenuOpen(false);
+        setPropsMenuOpen(false);
+        setGroupMenuOpen(false);
+        setDbMoreMenuOpen(false);
+        setNewMenuOpen(false);
+        setAddColMenuOpen(false);
+        setViewMenuState(null);
+        setColMenuState(null);
+        setRowIconPicker(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [anyDbPopoverOpen]);
 
   const activeView = useMemo(() => {
     if (!db) return null;
@@ -1123,6 +1177,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                         ['calendar', 'Calendar view', <Calendar key="c" className="h-3.5 w-3.5" />],
                         ['timeline', 'Timeline (Gantt)', <GanttChart key="tl" className="h-3.5 w-3.5" />],
                         ['chart', 'Chart view', <BarChart3 key="ch" className="h-3.5 w-3.5" />],
+                        ['form', 'Intake Form', <ClipboardList key="fm" className="h-3.5 w-3.5" />],
                       ] as const
                     ).map(([type, label, icon]) => (
                       <button
@@ -1320,7 +1375,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                       })}
                     </div>
                     {activeView.type === 'table' && (
-                      <div className="mt-2 border-t border-[var(--border)] pt-2">
+                      <div className="mt-2 border-t border-[var(--border)] pt-2 space-y-0.5">
                         <button
                           type="button"
                           onClick={() =>
@@ -1335,6 +1390,23 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                             <span>Wrap cells</span>
                           </span>
                           {activeView.wrapped && (
+                            <Check className="h-3.5 w-3.5 text-[var(--accent)]" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateDatabaseView(db.id, activeView.id, {
+                              showSubItems: !activeView.showSubItems,
+                            })
+                          }
+                          className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <CornerDownRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                            <span>Nested Sub-items</span>
+                          </span>
+                          {activeView.showSubItems && (
                             <Check className="h-3.5 w-3.5 text-[var(--accent)]" />
                           )}
                         </button>
@@ -1440,6 +1512,254 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
               <ArrowDownUp className="h-3.5 w-3.5" />
               <span>Sort{activeView.sorts.length > 0 ? ` (${activeView.sorts.length})` : ''}</span>
             </button>
+          )}
+
+          {/* Quick Sub-items toggle on Table view */}
+          {activeView.type === 'table' && !readOnly && (
+            <button
+              type="button"
+              onClick={() =>
+                updateDatabaseView(db.id, activeView.id, {
+                  showSubItems: !activeView.showSubItems,
+                })
+              }
+              title="Toggle nested sub-item hierarchy"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] whitespace-nowrap shrink-0 transition-colors ${
+                activeView.showSubItems
+                  ? 'bg-[var(--accent)]/10 font-medium text-[var(--accent)]'
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <CornerDownRight className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Sub-items</span>
+            </button>
+          )}
+
+          {/* Offline Database Automations Popover */}
+          {!readOnly && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const firstTriggerCol =
+                    db.columns.find((c) => c.type === 'status' || c.type === 'select') ??
+                    db.columns.find((c) => c.type !== 'title');
+                  const firstActionCol =
+                    db.columns.find((c) => c.type === 'checkbox') ??
+                    db.columns.find((c) => c.type !== 'title' && c.id !== firstTriggerCol?.id) ??
+                    firstTriggerCol;
+                  if (!autoTriggerCol && firstTriggerCol) setAutoTriggerCol(firstTriggerCol.id);
+                  if (!autoActionCol && firstActionCol) setAutoActionCol(firstActionCol.id);
+                  setAutomationsOpen((v) => !v);
+                }}
+                title="Offline trigger-action automations"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] whitespace-nowrap shrink-0 transition-colors ${
+                  (db.automations?.filter((r) => r.enabled).length ?? 0) > 0
+                    ? 'bg-amber-500/12 font-medium text-amber-700 dark:text-amber-300'
+                    : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  Automations
+                  {(db.automations?.filter((r) => r.enabled).length ?? 0) > 0
+                    ? ` (${db.automations?.filter((r) => r.enabled).length})`
+                    : ''}
+                </span>
+              </button>
+
+              {automationsOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setAutomationsOpen(false)} />
+                  <div className="absolute right-0 top-8 z-40 w-80 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-3 text-xs notion-popover">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--foreground)]">
+                        <Zap className="h-3.5 w-3.5 text-amber-500" />
+                        Offline Automations
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAutomationsOpen(false)}
+                        className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="mb-3 max-h-40 space-y-1.5 overflow-y-auto">
+                      {(db.automations ?? []).length === 0 ? (
+                        <div className="rounded bg-[var(--sidebar-bg)] px-2.5 py-2 text-[11px] text-[var(--muted-foreground)]">
+                          No automations yet. Add a declarative rule below.
+                        </div>
+                      ) : (
+                        (db.automations ?? []).map((rule) => (
+                          <div
+                            key={rule.id}
+                            className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-[var(--foreground)]">
+                                {rule.name}
+                              </div>
+                              <div className="truncate text-[10.5px] text-[var(--muted-foreground)]">
+                                {rule.triggerType === 'rowCreated'
+                                  ? 'When item created'
+                                  : rule.triggerType === 'checkboxChecked'
+                                  ? `When ${rule.triggerColumnId} checked`
+                                  : `When ${rule.triggerColumnId} = ${String(rule.triggerValue ?? '')}`}{' '}
+                                →{' '}
+                                {rule.actionType === 'setTodayDate'
+                                  ? `Stamp today on ${rule.actionColumnId}`
+                                  : rule.actionType === 'appendTag'
+                                  ? `Add tag "${String(rule.actionValue ?? '')}"`
+                                  : `Set ${rule.actionColumnId} = ${String(rule.actionValue ?? '')}`}
+                              </div>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={rule.enabled}
+                              aria-label={`Toggle automation ${rule.name}`}
+                              onChange={() => toggleDatabaseAutomation(db.id, rule.id)}
+                              className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                            />
+                            <button
+                              type="button"
+                              aria-label={`Delete automation ${rule.name}`}
+                              onClick={() => deleteDatabaseAutomation(db.id, rule.id)}
+                              className="rounded p-0.5 text-[var(--muted-foreground)] hover:text-red-500"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
+                      <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                        New Automation Rule
+                      </div>
+                      <input
+                        type="text"
+                        value={autoName}
+                        onChange={(e) => setAutoName(e.target.value)}
+                        placeholder="Rule name (e.g. Stamp date on Done)"
+                        className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={autoTriggerType}
+                          onChange={(e) =>
+                            setAutoTriggerType(e.target.value as AutomationTriggerType)
+                          }
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px]"
+                        >
+                          <option value="propertyEquals">When property =</option>
+                          <option value="checkboxChecked">When checkbox ✓</option>
+                          <option value="rowCreated">When item created</option>
+                        </select>
+                        {autoTriggerType !== 'rowCreated' && (
+                          <select
+                            value={autoTriggerCol}
+                            onChange={(e) => setAutoTriggerCol(e.target.value)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px]"
+                          >
+                            {db.columns
+                              .filter((c) => c.type !== 'title')
+                              .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                      </div>
+                      {autoTriggerType === 'propertyEquals' && (
+                        <input
+                          type="text"
+                          value={autoTriggerVal}
+                          onChange={(e) => setAutoTriggerVal(e.target.value)}
+                          placeholder="Trigger value (e.g. Done)"
+                          className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs"
+                        />
+                      )}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={autoActionType}
+                          onChange={(e) =>
+                            setAutoActionType(e.target.value as AutomationActionType)
+                          }
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px]"
+                        >
+                          <option value="setProperty">Set property</option>
+                          <option value="setTodayDate">Stamp today date</option>
+                          <option value="appendTag">Append tag</option>
+                        </select>
+                        <select
+                          value={autoActionCol}
+                          onChange={(e) => setAutoActionCol(e.target.value)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px]"
+                        >
+                          {db.columns
+                            .filter(
+                              (c) =>
+                                c.type !== 'title' &&
+                                c.type !== 'formula' &&
+                                c.type !== 'rollup' &&
+                                c.type !== 'createdTime' &&
+                                c.type !== 'lastEditedTime'
+                            )
+                            .map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                      {autoActionType !== 'setTodayDate' && (
+                        <input
+                          type="text"
+                          value={autoActionVal}
+                          onChange={(e) => setAutoActionVal(e.target.value)}
+                          placeholder="Action value (true/false or text)"
+                          className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!autoActionCol) return;
+                          const targetCol = db.columns.find((c) => c.id === autoActionCol);
+                          const parsedVal: PropertyValue =
+                            targetCol?.type === 'checkbox'
+                              ? autoActionVal.toLowerCase() === 'true'
+                              : targetCol?.type === 'number'
+                              ? Number(autoActionVal) || 0
+                              : autoActionVal;
+                          addDatabaseAutomation(db.id, {
+                            name: autoName.trim() || 'Custom Automation',
+                            enabled: true,
+                            triggerType: autoTriggerType,
+                            triggerColumnId:
+                              autoTriggerType === 'rowCreated' ? undefined : autoTriggerCol,
+                            triggerValue:
+                              autoTriggerType === 'propertyEquals' ? autoTriggerVal : undefined,
+                            actionType: autoActionType,
+                            actionColumnId: autoActionCol,
+                            actionValue:
+                              autoActionType === 'setTodayDate' ? undefined : parsedVal,
+                          });
+                          setAutoName('');
+                        }}
+                        className="w-full rounded bg-[var(--accent)] py-1.5 text-xs font-medium text-white hover:opacity-90"
+                      >
+                        Add Automation
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
           )}
 
           {searchOpen ? (
@@ -2108,10 +2428,26 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
             </thead>
             <tbody>
               {(() => {
-                const renderTableRow = (row: PageRecord) => {
-                  const canReorderTable = !readOnly && activeView.sorts.length === 0 && !explicitGroupColumn;
+                const childRowsByParent = new Map<string, PageRecord[]>();
+                if (activeView.showSubItems) {
+                  for (const r of processedRows) {
+                    if (r.parentRowId) {
+                      const list = childRowsByParent.get(r.parentRowId) ?? [];
+                      list.push(r);
+                      childRowsByParent.set(r.parentRowId, list);
+                    }
+                  }
+                }
+
+                const renderTableRow = (row: PageRecord, depth = 0) => {
+                  const canReorderTable =
+                    !readOnly && activeView.sorts.length === 0 && !explicitGroupColumn && depth === 0;
                   const isRowDropOver = dragOverRowId === row.id;
                   const isSelected = selectedRowIds.has(row.id);
+                  const subChildren = activeView.showSubItems
+                    ? childRowsByParent.get(row.id) ?? []
+                    : [];
+                  const isSubCollapsed = Boolean(collapsedSubParents[row.id]);
                   return (
                     <tr
                       key={row.id}
@@ -2183,7 +2519,37 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                             }`}
                           >
                             {isTitleCol ? (
-                              <div className="relative flex items-center gap-1.5 pr-1">
+                              <div
+                                className="relative flex items-center gap-1.5 pr-1"
+                                style={depth > 0 ? { paddingLeft: depth * 22 } : undefined}
+                              >
+                                {activeView.showSubItems && depth === 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={subChildren.length === 0}
+                                    aria-label={isSubCollapsed ? 'Expand sub-items' : 'Collapse sub-items'}
+                                    onClick={() =>
+                                      setCollapsedSubParents((prev) => ({
+                                        ...prev,
+                                        [row.id]: !prev[row.id],
+                                      }))
+                                    }
+                                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--muted-foreground)] ${
+                                      subChildren.length > 0
+                                        ? 'hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                                        : 'opacity-0 pointer-events-none'
+                                    }`}
+                                  >
+                                    {isSubCollapsed ? (
+                                      <ChevronRight className="h-3 w-3" />
+                                    ) : (
+                                      <ChevronDown className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                )}
+                                {depth > 0 && (
+                                  <CornerDownRight className="h-3 w-3 shrink-0 text-[var(--muted-foreground)]/70" />
+                                )}
                                 {canReorderTable && (
                                   <span
                                     role="button"
@@ -2220,6 +2586,11 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                                     updateDatabaseRowValue(row.id, 'title', nextTitle)
                                   }
                                 />
+                                {activeView.showSubItems && subChildren.length > 0 && (
+                                  <span className="rounded bg-[var(--sidebar-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                                    {subChildren.length}
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setSidePeekPageId(row.id)}
@@ -2267,6 +2638,24 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                       {!readOnly && (
                         <td className="px-1.5 py-1 text-center align-middle">
                           <div className="inline-flex items-center gap-0.5 opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity">
+                            {depth === 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Add sub-item under ${row.title || 'row'}`}
+                                title="Add sub-item"
+                                onClick={() => {
+                                  if (!activeView.showSubItems) {
+                                    updateDatabaseView(db.id, activeView.id, { showSubItems: true });
+                                  }
+                                  setCollapsedSubParents((prev) => ({ ...prev, [row.id]: false }));
+                                  const subId = addDatabaseSubItem(db.id, row.id, 'New sub-item');
+                                  setSidePeekPageId(subId);
+                                }}
+                                className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                              >
+                                <CornerDownRight className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               aria-label={`Duplicate ${row.title || 'row'}`}
@@ -2369,13 +2758,30 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                             </div>
                           </td>
                         </tr>
-                        {!isCollapsed && group.rows.map(renderTableRow)}
+                        {!isCollapsed && group.rows.map((r) => renderTableRow(r, 0))}
                       </React.Fragment>
                     );
                   });
                 }
 
-                return processedRows.map(renderTableRow);
+                if (activeView.showSubItems) {
+                  const rowIdSet = new Set(processedRows.map((r) => r.id));
+                  const topRows = processedRows.filter(
+                    (r) => !r.parentRowId || !rowIdSet.has(r.parentRowId)
+                  );
+                  return topRows.map((parent) => {
+                    const kids = childRowsByParent.get(parent.id) ?? [];
+                    const isSubCollapsed = Boolean(collapsedSubParents[parent.id]);
+                    return (
+                      <React.Fragment key={`subgrp-${parent.id}`}>
+                        {renderTableRow(parent, 0)}
+                        {!isSubCollapsed && kids.map((child) => renderTableRow(child, 1))}
+                      </React.Fragment>
+                    );
+                  });
+                }
+
+                return processedRows.map((r) => renderTableRow(r, 0));
               })()}
             </tbody>
             <tfoot className="group/tfoot">
@@ -3794,6 +4200,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
           readOnly={readOnly}
           onOpenRow={(rowId) => setSidePeekPageId(rowId)}
           onUpdateRowDate={(rowId, colId, nextIso) => updateDatabaseRowValue(rowId, colId, nextIso)}
+          onUpdateDependencies={updateRowDependencies}
           onAddDateColumn={() => {
             const newDateColId = addDatabaseColumn(db.id, 'Date', 'date');
             updateDatabaseView(db.id, activeView.id, { dateColumnId: newDateColId });
@@ -3813,6 +4220,18 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
           allDatabases={workspace.databases}
           readOnly={readOnly}
           onUpdateView={(patch) => updateDatabaseView(db.id, activeView.id, patch)}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 8: INTAKE FORM VIEW                                              */}
+      {/* ===================================================================== */}
+      {activeView.type === 'form' && (
+        <FormView
+          database={db}
+          visiblePropertyIds={activeView.visiblePropertyIds}
+          onSubmitRow={(vals, rowTitle) => addDatabaseRow(db.id, vals, rowTitle)}
+          onOpenRow={(rowId) => setSidePeekPageId(rowId)}
         />
       )}
     </div>

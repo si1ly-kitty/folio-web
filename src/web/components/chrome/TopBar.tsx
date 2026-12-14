@@ -1,14 +1,19 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   Columns2,
   Lock,
+  Maximize2,
   Menu,
   MoreHorizontal,
+  Pause,
+  Play,
   Plus,
+  RotateCcw,
   Search,
   Star,
+  Timer,
   X,
 } from 'lucide-react';
 import { getBreadcrumbChain } from '../../core/workspaceGraph';
@@ -26,11 +31,41 @@ interface TopBarProps {
   onNewTab?: () => void;
   splitOpen?: boolean;
   onToggleSplitPane?: () => void;
+  zenMode?: boolean;
+  onToggleZenMode?: () => void;
   onOpenHistory?: () => void;
   onToggleSidebar: () => void;
   onPeekSidebar?: () => void;
   onPeekSidebarLeave?: () => void;
   onOpenFind?: () => void;
+}
+
+function playPomodoroChime(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.14);
+      gain.gain.setValueAtTime(0.0001, now + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.1, now + i * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.45);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.14);
+      osc.stop(now + i * 0.14 + 0.48);
+    });
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 1200);
+  } catch {
+    // ignore Web Audio autoplay/platform restrictions
+  }
 }
 
 function formatEditedShort(ts: number): string {
@@ -57,6 +92,8 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   onNewTab,
   splitOpen = false,
   onToggleSplitPane,
+  zenMode = false,
+  onToggleZenMode,
   onOpenHistory,
   onToggleSidebar,
   onPeekSidebar,
@@ -76,18 +113,50 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   } = useWorkspace();
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pomoOpen, setPomoOpen] = useState(false);
+  const [pomoMode, setPomoMode] = useState<'focus' | 'break'>('focus');
+  const [pomoSeconds, setPomoSeconds] = useState(25 * 60);
+  const [pomoRunning, setPomoRunning] = useState(false);
+  const pomoDoneRef = useRef(false);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!pomoRunning) return;
+    pomoDoneRef.current = false;
+    const id = window.setInterval(() => {
+      setPomoSeconds((prev) => {
+        if (prev <= 1) {
+          setPomoRunning(false);
+          if (!pomoDoneRef.current) {
+            pomoDoneRef.current = true;
+            playPomodoroChime();
+            showToast(pomoMode === 'focus' ? 'Focus session complete — take a 5 min break!' : 'Break finished — ready to focus!');
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [pomoRunning, pomoMode, showToast]);
+
+  const formatPomo = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  useEffect(() => {
+    if (!menuOpen && !pomoOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         setMenuOpen(false);
+        setPomoOpen(false);
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [menuOpen]);
+  }, [menuOpen, pomoOpen]);
 
   const breadcrumbs = useMemo(
     () => (activePage ? getBreadcrumbChain(workspace.pages, activePage.id) : []),
@@ -255,6 +324,120 @@ export const TopBar: React.FC<TopBarProps> = memo(({
             <span className="hidden shrink-0 whitespace-nowrap px-1.5 text-[12px] tabular-nums text-[var(--muted-foreground)] md:inline">
               {formatEditedShort(activePage.updatedAt)}
             </span>
+
+            {/* Minimal Local Pomodoro Timer */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Pomodoro focus timer"
+                aria-expanded={pomoOpen}
+                title="Pomodoro focus timer"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setPomoOpen((v) => !v);
+                }}
+                className={`flex h-7 items-center justify-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium tabular-nums transition-colors ${
+                  pomoRunning
+                    ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
+                    : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <Timer className="h-3.5 w-3.5" />
+                {(pomoRunning || pomoSeconds !== (pomoMode === 'focus' ? 25 * 60 : 5 * 60)) && (
+                  <span>{formatPomo(pomoSeconds)}</span>
+                )}
+              </button>
+
+              {pomoOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setPomoOpen(false)} />
+                  <div
+                    role="dialog"
+                    aria-label="Pomodoro timer controls"
+                    className="absolute right-0 top-9 z-50 w-56 rounded-xl border border-[var(--border)] bg-[var(--popover-bg)] p-3 notion-popover"
+                  >
+                    <div className="mb-2 flex gap-1 rounded-lg bg-[var(--sidebar-bg)] p-0.5 text-[11px] font-medium">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPomoRunning(false);
+                          setPomoMode('focus');
+                          setPomoSeconds(25 * 60);
+                        }}
+                        className={`flex-1 rounded-md py-1 transition-colors ${
+                          pomoMode === 'focus'
+                            ? 'bg-[var(--background)] text-[var(--foreground)] shadow-sm'
+                            : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        Focus 25m
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPomoRunning(false);
+                          setPomoMode('break');
+                          setPomoSeconds(5 * 60);
+                        }}
+                        className={`flex-1 rounded-md py-1 transition-colors ${
+                          pomoMode === 'break'
+                            ? 'bg-[var(--background)] text-[var(--foreground)] shadow-sm'
+                            : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+                        }`}
+                      >
+                        Break 5m
+                      </button>
+                    </div>
+                    <div className="my-2 text-center font-mono text-2xl font-semibold tabular-nums text-[var(--foreground)]">
+                      {formatPomo(pomoSeconds)}
+                    </div>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (pomoSeconds === 0) {
+                            setPomoSeconds(pomoMode === 'focus' ? 25 * 60 : 5 * 60);
+                          }
+                          setPomoRunning((r) => !r);
+                        }}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+                      >
+                        {pomoRunning ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                        <span>{pomoRunning ? 'Pause' : 'Start'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Reset timer"
+                        onClick={() => {
+                          setPomoRunning(false);
+                          setPomoSeconds(pomoMode === 'focus' ? 25 * 60 : 5 * 60);
+                        }}
+                        className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {onToggleZenMode && activePage.kind === 'page' && (
+              <button
+                type="button"
+                aria-label="Toggle Focus Zen Mode"
+                aria-pressed={zenMode}
+                title="Focus / Zen Mode (Ctrl+Shift+Z)"
+                onClick={onToggleZenMode}
+                className={`hidden h-7 w-7 items-center justify-center rounded-md sm:flex transition-colors ${
+                  zenMode
+                    ? 'bg-[var(--accent)]/12 text-[var(--accent)]'
+                    : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+            )}
 
             {onToggleSplitPane && (
               <button

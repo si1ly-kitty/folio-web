@@ -1,8 +1,10 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Eye, Minimize2 } from 'lucide-react';
 import { Sidebar } from './web/components/chrome/Sidebar';
 import { TopBar } from './web/components/chrome/TopBar';
 import { VaultLockScreen } from './web/components/modals/VaultLockScreen';
 import { PageView } from './web/components/page/PageView';
+import { countWordsInDoc } from './web/core/markdownCodec';
 import { createSeedWorkspace } from './web/core/seedWorkspace';
 import { isQtDesktopEnvironment, qtSaveWorkspaceJson } from './web/core/nativeBridge';
 import {
@@ -40,6 +42,20 @@ const VersionHistoryModal = lazy(() =>
   import('./web/components/modals/VersionHistoryModal').then((m) => ({
     default: m.VersionHistoryModal,
   }))
+);
+const TaskHubModal = lazy(() =>
+  import('./web/components/modals/TaskHubModal').then((m) => ({ default: m.TaskHubModal }))
+);
+const FlashcardsModal = lazy(() =>
+  import('./web/components/modals/FlashcardsModal').then((m) => ({ default: m.FlashcardsModal }))
+);
+const ActivityHeatmapModal = lazy(() =>
+  import('./web/components/modals/ActivityHeatmapModal').then((m) => ({
+    default: m.ActivityHeatmapModal,
+  }))
+);
+const ThemeStudioModal = lazy(() =>
+  import('./web/components/modals/ThemeStudioModal').then((m) => ({ default: m.ThemeStudioModal }))
 );
 
 const ToastBanner: React.FC = () => {
@@ -94,6 +110,12 @@ const FolioWorkspaceShell: React.FC = () => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [taskHubOpen, setTaskHubOpen] = useState(false);
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
+  const [heatmapOpen, setHeatmapOpen] = useState(false);
+  const [themeStudioOpen, setThemeStudioOpen] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [zenSpotlight, setZenSpotlight] = useState(true);
   const [pageScrolled, setPageScrolled] = useState(false);
   const [openTabIds, setOpenTabIds] = useState<string[]>(() =>
     activePage?.id ? [activePage.id] : []
@@ -227,6 +249,21 @@ const FolioWorkspaceShell: React.FC = () => {
         setGraphOpen((v) => !v);
         return;
       }
+      if (mod && e.shiftKey && !e.altKey && key === 't') {
+        e.preventDefault();
+        setTaskHubOpen((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === 'f') {
+        e.preventDefault();
+        setFlashcardsOpen((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === 'z') {
+        e.preventDefault();
+        setZenMode((v) => !v);
+        return;
+      }
       if (mod && !e.shiftKey && !e.altKey && key === 's') {
         e.preventDefault();
         void flushPersistenceNow(true);
@@ -316,9 +353,16 @@ const FolioWorkspaceShell: React.FC = () => {
         !shortcutsOpen &&
         !graphOpen &&
         !historyOpen &&
-        sidePeekPageId
+        !taskHubOpen &&
+        !flashcardsOpen &&
+        !heatmapOpen &&
+        !themeStudioOpen
       ) {
-        setSidePeekPageId(null);
+        if (sidePeekPageId) {
+          setSidePeekPageId(null);
+        } else if (zenMode) {
+          setZenMode(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -334,6 +378,11 @@ const FolioWorkspaceShell: React.FC = () => {
     shortcutsOpen,
     graphOpen,
     historyOpen,
+    taskHubOpen,
+    flashcardsOpen,
+    heatmapOpen,
+    themeStudioOpen,
+    zenMode,
     setSidePeekPageId,
     openOrCreateDailyNote,
     goBack,
@@ -343,6 +392,13 @@ const FolioWorkspaceShell: React.FC = () => {
     undoWorkspace,
     redoWorkspace,
   ]);
+
+  const zenWordCount = useMemo(
+    () => (zenMode && activePage?.kind === 'page' ? countWordsInDoc(activePage.content) : 0),
+    [zenMode, activePage]
+  );
+  const zenGoal = workspace.writingGoalWords || 500;
+  const zenPct = Math.min(100, Math.round((zenWordCount / Math.max(1, zenGoal)) * 100));
 
   if (vaultLocked) {
     return (
@@ -355,64 +411,118 @@ const FolioWorkspaceShell: React.FC = () => {
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--background)] text-[var(--foreground)] antialiased">
-      {/* Left Collapsible Sidebar (with Hover-Peek when collapsed) */}
-      <Sidebar
-        open={sidebarOpen}
-        peekOpen={sidebarPeek}
-        onPeekEnter={openPeek}
-        onPeekLeave={() => scheduleClosePeek(150)}
-        onClose={() => {
-          setSidebarOpen(false);
-          setSidebarPeek(false);
-        }}
-        onOpenSearch={() => setSearchOpen(true)}
-        onOpenGraph={() => setGraphOpen(true)}
-        onOpenTemplates={() => setTemplatesOpen(true)}
-        onOpenTrash={() => setTrashOpen(true)}
-        onOpenLocalSync={() => setLocalSyncOpen(true)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-      />
+      {/* Left Collapsible Sidebar (hidden in Focus / Zen Mode) */}
+      {!zenMode && (
+        <Sidebar
+          open={sidebarOpen}
+          peekOpen={sidebarPeek}
+          onPeekEnter={openPeek}
+          onPeekLeave={() => scheduleClosePeek(150)}
+          onClose={() => {
+            setSidebarOpen(false);
+            setSidebarPeek(false);
+          }}
+          onOpenSearch={() => setSearchOpen(true)}
+          onOpenGraph={() => setGraphOpen(true)}
+          onOpenTasks={() => setTaskHubOpen(true)}
+          onOpenFlashcards={() => setFlashcardsOpen(true)}
+          onOpenActivity={() => setHeatmapOpen(true)}
+          onOpenThemes={() => setThemeStudioOpen(true)}
+          onOpenTemplates={() => setTemplatesOpen(true)}
+          onOpenTrash={() => setTrashOpen(true)}
+          onOpenLocalSync={() => setLocalSyncOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+        />
+      )}
 
       {/* Right Workspace Column: Multi-Tab Bar + Minimal Top Bar + Single or Split-Pane Canvas */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar
-          sidebarOpen={sidebarOpen}
-          scrolled={pageScrolled}
-          openTabIds={openTabIds}
-          activeTabId={activePage?.id}
-          onSelectTab={selectPage}
-          onCloseTab={handleCloseTab}
-          onNewTab={() => createPage({ kind: 'page', title: '' })}
-          splitOpen={Boolean(splitPageId)}
-          onToggleSplitPane={handleToggleSplitPane}
-          onOpenHistory={() => setHistoryOpen(true)}
-          onToggleSidebar={() => {
-            setSidebarPeek(false);
-            setSidebarOpen((v) => !v);
-          }}
-          onPeekSidebar={openPeek}
-          onPeekSidebarLeave={() => scheduleClosePeek(220)}
-          onOpenFind={() => {
-            if (activePage?.kind === 'database') {
-              setDbSearchTrigger((n) => n + 1);
-            } else {
-              setFindTrigger((n) => n + 1);
-            }
-          }}
-        />
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        {!zenMode && (
+          <TopBar
+            sidebarOpen={sidebarOpen}
+            scrolled={pageScrolled}
+            openTabIds={openTabIds}
+            activeTabId={activePage?.id}
+            onSelectTab={selectPage}
+            onCloseTab={handleCloseTab}
+            onNewTab={() => createPage({ kind: 'page', title: '' })}
+            splitOpen={Boolean(splitPageId)}
+            onToggleSplitPane={handleToggleSplitPane}
+            zenMode={zenMode}
+            onToggleZenMode={() => setZenMode((v) => !v)}
+            onOpenHistory={() => setHistoryOpen(true)}
+            onToggleSidebar={() => {
+              setSidebarPeek(false);
+              setSidebarOpen((v) => !v);
+            }}
+            onPeekSidebar={openPeek}
+            onPeekSidebarLeave={() => scheduleClosePeek(220)}
+            onOpenFind={() => {
+              if (activePage?.kind === 'database') {
+                setDbSearchTrigger((n) => n + 1);
+              } else {
+                setFindTrigger((n) => n + 1);
+              }
+            }}
+          />
+        )}
+
+        {/* Quiet Floating Zen Focus HUD */}
+        {zenMode && (
+          <div
+            data-print-hide
+            className="fixed right-4 top-3 z-40 flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--popover-bg)]/90 px-3 py-1.5 text-[11.5px] shadow-md backdrop-blur-md"
+          >
+            <div className="flex items-center gap-2">
+              <span className="font-medium tabular-nums text-[var(--foreground)]">
+                {zenWordCount.toLocaleString()} / {zenGoal.toLocaleString()} words
+              </span>
+              <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--surface-hover)]">
+                <div
+                  className="h-full rounded-full bg-[var(--accent)] transition-all"
+                  style={{ width: `${zenPct}%` }}
+                />
+              </div>
+            </div>
+            <div className="h-3.5 w-px bg-[var(--border)]" />
+            <button
+              type="button"
+              onClick={() => setZenSpotlight((v) => !v)}
+              title="Dim non-active paragraphs"
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                zenSpotlight
+                  ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <Eye className="h-3 w-3" />
+              <span>Spotlight</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setZenMode(false)}
+              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-hover)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--border)]"
+            >
+              <Minimize2 className="h-3 w-3" />
+              <span>Exit Zen</span>
+            </button>
+          </div>
+        )}
+
         <div ref={splitContainerRef} className="flex min-h-0 flex-1 overflow-hidden">
           <div
-            style={splitPageId ? { width: `${splitRatio}%` } : undefined}
+            style={!zenMode && splitPageId ? { width: `${splitRatio}%` } : undefined}
             className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
           >
             <PageView
               findTrigger={findTrigger}
               findReplaceTrigger={findReplaceTrigger}
               dbSearchTrigger={dbSearchTrigger}
+              zenSpotlight={zenMode && zenSpotlight}
               onScrollChange={setPageScrolled}
             />
           </div>
-          {splitPageId && (
+          {!zenMode && splitPageId && (
             <>
               <div
                 role="separator"
@@ -458,6 +568,11 @@ const FolioWorkspaceShell: React.FC = () => {
               setSidebarOpen((v) => !v);
             }}
             onToggleSplitPane={handleToggleSplitPane}
+            onToggleZenMode={() => setZenMode((v) => !v)}
+            onOpenTasks={() => setTaskHubOpen(true)}
+            onOpenFlashcards={() => setFlashcardsOpen(true)}
+            onOpenActivity={() => setHeatmapOpen(true)}
+            onOpenThemes={() => setThemeStudioOpen(true)}
             onOpenGraph={() => setGraphOpen(true)}
             onOpenHistory={() => setHistoryOpen(true)}
             onOpenTemplates={() => setTemplatesOpen(true)}
@@ -466,6 +581,10 @@ const FolioWorkspaceShell: React.FC = () => {
             onOpenShortcuts={() => setShortcutsOpen(true)}
           />
         )}
+        {taskHubOpen && <TaskHubModal open onClose={() => setTaskHubOpen(false)} />}
+        {flashcardsOpen && <FlashcardsModal open onClose={() => setFlashcardsOpen(false)} />}
+        {heatmapOpen && <ActivityHeatmapModal open onClose={() => setHeatmapOpen(false)} />}
+        {themeStudioOpen && <ThemeStudioModal open onClose={() => setThemeStudioOpen(false)} />}
         {graphOpen && <GraphViewModal open onClose={() => setGraphOpen(false)} />}
         {historyOpen && (
           <VersionHistoryModal

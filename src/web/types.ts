@@ -12,6 +12,7 @@ export type NotionColor =
 
 export type PageFontStyle = 'default' | 'serif' | 'mono';
 export type ThemeMode = 'auto' | 'light' | 'dark';
+export type ThemePreset = 'default' | 'sepia' | 'oled' | 'nord' | 'tokyo';
 
 export type PropertyType =
   | 'title'
@@ -106,7 +107,8 @@ export type DatabaseViewType =
   | 'list'
   | 'calendar'
   | 'timeline'
-  | 'chart';
+  | 'chart'
+  | 'form';
 
 export type DatabaseChartType = 'bar' | 'donut' | 'line';
 
@@ -130,6 +132,7 @@ export interface DatabaseView {
   cardCover?: 'cover' | 'content' | 'none';
   hideEmptyGroups?: boolean;
   wrapped?: boolean;
+  showSubItems?: boolean;
 }
 
 export interface DatabaseRowTemplate {
@@ -140,6 +143,21 @@ export interface DatabaseRowTemplate {
   content: RichDocNode;
 }
 
+export type AutomationTriggerType = 'propertyEquals' | 'checkboxChecked' | 'rowCreated';
+export type AutomationActionType = 'setProperty' | 'setTodayDate' | 'appendTag';
+
+export interface DatabaseAutomationRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  triggerType: AutomationTriggerType;
+  triggerColumnId?: string;
+  triggerValue?: string;
+  actionType: AutomationActionType;
+  actionColumnId: string;
+  actionValue?: PropertyValue;
+}
+
 export interface DatabaseSchema {
   id: string;
   title: string;
@@ -148,6 +166,7 @@ export interface DatabaseSchema {
   activeViewId: string;
   rowIds: string[];
   templates?: DatabaseRowTemplate[];
+  automations?: DatabaseAutomationRule[];
 }
 
 export interface PagePropertyDef {
@@ -196,11 +215,55 @@ export interface PageSnapshot {
   label?: string;
 }
 
+export type CanvasNodeKind = 'sticky' | 'page' | 'shape';
+export type CanvasShapeVariant = 'rect' | 'rounded' | 'diamond';
+
+export interface CanvasNode {
+  id: string;
+  type: CanvasNodeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+  color: string;
+  pageId?: string;
+  shape?: CanvasShapeVariant;
+}
+
+export interface CanvasEdge {
+  id: string;
+  fromNodeId: string;
+  toNodeId: string;
+  label?: string;
+}
+
+export interface CanvasStroke {
+  id: string;
+  color: string;
+  width: number;
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface CanvasState {
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  strokes: CanvasStroke[];
+}
+
+export interface FlashcardReviewState {
+  easeFactor: number;
+  intervalDays: number;
+  repetitions: number;
+  dueAt: number;
+  lastReviewedAt: number;
+}
+
 export interface PageRecord {
   id: string;
   parentId: string | null;
   databaseId: string | null;
-  kind: 'page' | 'database';
+  kind: 'page' | 'database' | 'canvas';
   title: string;
   icon: string;
   cover: CoverConfig | null;
@@ -211,6 +274,12 @@ export interface PageRecord {
   fullWidth: boolean;
   pageProperties: PagePropertyDef[];
   dbValues: Record<string, PropertyValue>;
+  /** Optional parent row ID for nested database Sub-Items */
+  parentRowId?: string | null;
+  /** Optional row IDs this row depends on (rendered as Timeline dependency arrows) */
+  blockedByRowIds?: string[];
+  /** Spatial whiteboard data when kind === 'canvas' */
+  canvas?: CanvasState;
   content: RichDocNode;
   trashedAt: number | null;
   createdAt: number;
@@ -224,8 +293,13 @@ export interface WorkspaceData {
   pages: Record<string, PageRecord>;
   databases: Record<string, DatabaseSchema>;
   syncedBlocks?: Record<string, SyncedBlockRecord>;
+  flashcardProgress?: Record<string, FlashcardReviewState>;
+  dailyActivity?: Record<string, number>;
   activePageId: string;
   themeMode: ThemeMode;
+  themePreset?: ThemePreset;
+  accentColor?: string;
+  writingGoalWords?: number;
 }
 
 export interface BacklinkEntry {
@@ -239,7 +313,7 @@ export interface SearchHit {
   pageId: string;
   title: string;
   icon: string;
-  kind: 'page' | 'database';
+  kind: 'page' | 'database' | 'canvas';
   breadcrumb: string;
   snippet: string;
   matchedHeading?: string;

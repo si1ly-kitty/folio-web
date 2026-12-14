@@ -113,7 +113,7 @@ export function computeBacklinks(
 }
 
 export interface SearchWorkspaceOptions {
-  kind?: 'all' | 'page' | 'database';
+  kind?: 'all' | 'page' | 'database' | 'canvas';
   favoritesOnly?: boolean;
   tag?: string;
   dateRange?: 'all' | 'today' | 'week' | 'month';
@@ -223,7 +223,7 @@ export function searchWorkspace(
         return {
           pageId: p.id,
           title: p.title || 'Untitled',
-          icon: p.icon || (p.kind === 'database' ? '🗂️' : '📄'),
+          icon: p.icon || (p.kind === 'database' ? '🗂️' : p.kind === 'canvas' ? '🎨' : '📄'),
           kind: p.kind,
           breadcrumb: crumbs
             .slice(0, -1)
@@ -320,7 +320,7 @@ export function searchWorkspace(
     hits.push({
       pageId: page.id,
       title: page.title || 'Untitled',
-      icon: page.icon || (page.kind === 'database' ? '🗂️' : '📄'),
+      icon: page.icon || (page.kind === 'database' ? '🗂️' : page.kind === 'canvas' ? '🎨' : '📄'),
       kind: page.kind,
       breadcrumb,
       snippet,
@@ -340,7 +340,7 @@ export interface KnowledgeGraphNode {
   id: string;
   title: string;
   icon: string;
-  kind: 'page' | 'database';
+  kind: 'page' | 'database' | 'canvas';
   isDatabaseRow: boolean;
   tags: string[];
   degree: number;
@@ -439,7 +439,7 @@ export function buildKnowledgeGraph(
     return {
       id: page.id,
       title: page.title || 'Untitled',
-      icon: page.icon || (page.kind === 'database' ? '🗂️' : '📄'),
+      icon: page.icon || (page.kind === 'database' ? '🗂️' : page.kind === 'canvas' ? '🎨' : '📄'),
       kind: page.kind,
       isDatabaseRow: Boolean(page.databaseId),
       tags: extractPageTags(page),

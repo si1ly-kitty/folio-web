@@ -1,6 +1,19 @@
 import React from 'react';
-import { ClipboardCopy, Copy, Download, History, Lock, Monitor, Moon, Printer, Sun, Trash2 } from 'lucide-react';
+import {
+  ClipboardCopy,
+  Copy,
+  Download,
+  FileCode2,
+  History,
+  Lock,
+  Monitor,
+  Moon,
+  Printer,
+  Sun,
+  Trash2,
+} from 'lucide-react';
 import type { PageFontStyle, PageRecord, ThemeMode } from '../../types';
+import { exportPageToStandaloneHtml } from '../../core/htmlExporter';
 import {
   countWordsInDoc,
   exportPageToMarkdown,
@@ -72,6 +85,24 @@ export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({
     const safeName = (page.title || 'Untitled').replace(/[<>:"/\\|?*]/g, '').trim() || 'Untitled';
     const ok = await triggerFileDownload(`${safeName}.md`, md, 'text/markdown;charset=utf-8');
     if (ok) showToast(`Exported "${safeName}.md"`);
+    onClose();
+  };
+
+  const childPages = Object.values(workspace.pages).filter(
+    (p) => p.parentId === page.id && p.trashedAt === null
+  );
+  const hasSubPages = childPages.length > 0;
+
+  const handleExportHtml = async (includeSubPages: boolean) => {
+    const html = exportPageToStandaloneHtml(page, {
+      subPages: includeSubPages ? childPages : [],
+      syncedBlocks: workspace.syncedBlocks,
+      workspaceName: workspace.workspaceName,
+    });
+    const safeName = (page.title || 'Untitled').replace(/[<>:"/\\|?*]/g, '').trim() || 'Untitled';
+    const suffix = includeSubPages ? '-site' : '';
+    const ok = await triggerFileDownload(`${safeName}${suffix}.html`, html, 'text/html;charset=utf-8');
+    if (ok) showToast(`Published "${safeName}${suffix}.html"`);
     onClose();
   };
 
@@ -235,6 +266,24 @@ export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({
               <Download className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
               <span>Export Markdown</span>
             </button>
+            <button
+              type="button"
+              onClick={() => void handleExportHtml(false)}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Export self-contained HTML</span>
+            </button>
+            {hasSubPages && (
+              <button
+                type="button"
+                onClick={() => void handleExportHtml(true)}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+              >
+                <FileCode2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>Export HTML + sub-pages</span>
+              </button>
+            )}
           </>
         )}
         <button

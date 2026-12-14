@@ -40,6 +40,25 @@ import {
   encryptVaultPayload,
   isEncryptedVaultEnvelope,
 } from './vaultCrypto';
+import { applyDatabaseAutomations } from './automationEngine';
+import {
+  extractFlashcardsFromWorkspace,
+  isFlashcardDue,
+  reviewFlashcardSM2,
+} from './flashcardEngine';
+import {
+  escapeHtml,
+  exportPageToStandaloneHtml,
+  isSafeExportUrl,
+} from './htmlExporter';
+import { extractPageSections, resolveSectionEmbed } from './sectionTransclusion';
+import {
+  buildActivityHeatmap,
+  collectWorkspaceTasks,
+  computeNextRecurringDate,
+  parseTaskMetadata,
+  toggleTaskInDoc,
+} from './taskHubEngine';
 import {
   buildKnowledgeGraph,
   buildSidebarTree,
@@ -1020,6 +1039,291 @@ test('markdownCodec round-trips mathBlock, mermaidBlock, and syncedBlock cleanly
   assert.equal(synced?.attrs?.syncId, 'sync-test-1');
   assert.equal(synced?.attrs?.title, 'Shared Banner');
 });
+
+test('taskHubEngine collects cross-page tasks, parses due/recurrence metadata, reschedules recurring items, and computes heatmap streaks', () => {
+  const ws = createSeedWorkspace();
+  const tasks = collectWorkspaceTasks(ws.pages);
+  assert.ok(tasks.length >= 2, 'Seed workspace includes checklists across pages');
+  assert.ok(tasks.some((t) => t.recurrence === 'weekly' || t.recurrence === 'monthly'));
+
+  const meta = parseTaskMetadata('Backup vault @2026-12-14 @weekly #ops #local');
+  assert.equal(meta.dueDate, '2026-12-14');
+  assert.equal(meta.recurrence, 'weekly');
+  assert.deepEqual(meta.tags, ['ops', 'local']);
+
+  assert.equal(computeNextRecurringDate('2026-12-14', 'daily'), '2026-12-15');
+  assert.equal(computeNextRecurringDate('2026-12-14', 'weekly'), '2026-12-21');
+  assert.equal(computeNextRecurringDate('2026-12-14', 'monthly'), '2027-01-14');
+
+  const doc = {
+    type: 'doc',
+    content: [
+      {
+        type: 'taskList',
+        content: [
+          {
+            type: 'taskItem',
+            attrs: { checked: false },
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Weekly review @2026-12-14 @weekly' }] }],
+          },
+          {
+            type: 'taskItem',
+            attrs: { checked: false },
+            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'One-off task' }] }],
+          },
+        ],
+      },
+    ],
+  };
+
+  // Normal check-off
+  const checkedNormal = toggleTaskInDoc(doc, 1, true);
+  assert.equal(checkedNormal.content?.[0].content?.[1].attrs?.checked, true);
+
+  // Recurring reschedule keeps checked=false and advances date by 7 days
+  const rescheduled = toggleTaskInDoc(doc, 0, true, { rescheduleRecurring: true });
+  const recurringItem = rescheduled.content?.[0].content?.[0];
+  assert.equal(recurringItem?.attrs?.checked, false);
+  assert.ok(extractPlainTextFromDoc(recurringItem!).includes('@2026-12-21'));
+
+  // Activity heatmap streak calculation
+  const nowMs = new Date(2026, 11, 14, 12, 0, 0).getTime();
+  const heat = buildActivityHeatmap(
+    {},
+    {
+      '2026-12-12': 2,
+      '2026-12-13': 4,
+      '2026-12-14': 3,
+    },
+    28,
+    nowMs
+  );
+  assert.equal(heat.currentStreak, 3);
+  assert.equal(heat.longestStreak, 3);
+  assert.equal(heat.totalEvents, 9);
+  assert.equal(heat.activeDays, 3);
+});
+
+test('flashcardEngine extracts study toggle cards and schedules SM-2 intervals accurately', () => {
+  const ws = createSeedWorkspace();
+  const cards = extractFlashcardsFromWorkspace(ws.pages, false);
+  assert.ok(cards.length >= 2, 'Seed workspace includes starter flashcards');
+  assert.ok(cards.every((c) => c.front.length > 0 && c.back.length > 0));
+
+  const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+  assert.equal(isFlashcardDue(undefined, now), true);
+
+  // First Good review -> 1 day interval, reps=1
+  const r1 = reviewFlashcardSM2(undefined, 4, now);
+  assert.equal(r1.repetitions, 1);
+  assert.equal(r1.intervalDays, 1);
+  assert.equal(isFlashcardDue(r1, now), false);
+  assert.equal(isFlashcardDue(r1, now + 24 * 60 * 60 * 1000 + 1000), true);
+
+  // Second Good review -> 6 day interval, reps=2
+  const r2 = reviewFlashcardSM2(r1, 4, now + 24 * 60 * 60 * 1000);
+  assert.equal(r2.repetitions, 2);
+  assert.equal(r2.intervalDays, 6);
+
+  // Again resets repetitions to 0 and interval to 1 day while keeping easeFactor >= 1.3
+  const rReset = reviewFlashcardSM2(r2, 0, now + 7 * 24 * 60 * 60 * 1000);
+  assert.equal(rReset.repetitions, 0);
+  assert.equal(rReset.intervalDays, 1);
+  assert.ok(rReset.easeFactor >= 1.3);
+});
+
+test('automationEngine applies declarative database rules safely without mutating computed columns', () => {
+  const ws = createSeedWorkspace();
+  const db = ws.databases['db-product-roadmap'];
+  assert.ok((db.automations ?? []).length >= 1, 'Roadmap seeds a starter automation rule');
+
+  // Seeded automation triggers when status === 'Done'
+  const res = applyDatabaseAutomations(
+    db,
+    { status: 'Done', priority: 'High', tags: ['Core'] },
+    'status',
+    false,
+    '2026-12-14'
+  );
+  assert.ok(res.triggeredRules.length >= 1);
+
+  // Custom rules: setTodayDate + appendTag + skip read-only formula column + skip disabled rule
+  const customDb = {
+    ...db,
+    automations: [
+      {
+        id: 'a1',
+        name: 'Stamp Due Date',
+        enabled: true,
+        triggerType: 'propertyEquals' as const,
+        triggerColumnId: 'status',
+        triggerValue: 'Done',
+        actionType: 'setTodayDate' as const,
+        actionColumnId: 'due',
+      },
+      {
+        id: 'a2',
+        name: 'Tag Shipped',
+        enabled: true,
+        triggerType: 'propertyEquals' as const,
+        triggerColumnId: 'status',
+        triggerValue: 'Done',
+        actionType: 'appendTag' as const,
+        actionColumnId: 'tags',
+        actionValue: 'Shipped',
+      },
+      {
+        id: 'a3',
+        name: 'Disabled Rule',
+        enabled: false,
+        triggerType: 'rowCreated' as const,
+        actionType: 'setProperty' as const,
+        actionColumnId: 'priority',
+        actionValue: 'Low',
+      },
+      {
+        id: 'a4',
+        name: 'Formula Guard',
+        enabled: true,
+        triggerType: 'propertyEquals' as const,
+        triggerColumnId: 'status',
+        triggerValue: 'Done',
+        actionType: 'setProperty' as const,
+        actionColumnId: 'weight', // formula column
+        actionValue: 999,
+      },
+    ],
+  };
+
+  const out = applyDatabaseAutomations(
+    customDb,
+    { status: 'Done', tags: ['Core'] },
+    'status',
+    false,
+    '2026-12-14'
+  );
+  assert.equal(out.nextValues.due, '2026-12-14');
+  assert.deepEqual(out.nextValues.tags, ['Core', 'Shipped']);
+  assert.equal(out.nextValues.weight, undefined);
+  assert.deepEqual(out.triggeredRules, ['Stamp Due Date', 'Tag Shipped']);
+});
+
+test('sectionTransclusion extracts heading-bounded sections and resolves live embeds', () => {
+  const ws = createSeedWorkspace();
+  const welcome = ws.pages['page-welcome'];
+  const sections = extractPageSections(welcome);
+  assert.ok(sections.length >= 1, 'Welcome page has extractable heading sections');
+
+  const first = sections[0];
+  const resolved = resolveSectionEmbed(ws.pages, welcome.id, first.headingText);
+  assert.ok(resolved);
+  assert.equal(resolved!.missingHeading, false);
+  assert.equal(resolved!.headingText, first.headingText);
+  assert.ok(resolved!.nodes.length > 0);
+
+  const missing = resolveSectionEmbed(ws.pages, welcome.id, 'Nonexistent Heading XYZ');
+  assert.ok(missing);
+  assert.equal(missing!.missingHeading, true);
+
+  assert.equal(resolveSectionEmbed(ws.pages, 'missing-page-id', 'Intro'), null);
+});
+
+test('htmlExporter generates safe self-contained HTML, escapes XSS, strips javascript: links, and bundles sub-pages', () => {
+  assert.equal(escapeHtml('<script>alert("x")</script>'), '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
+  assert.equal(isSafeExportUrl('https://example.org'), true);
+  assert.equal(isSafeExportUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeExportUrl('data:text/html,<script>alert(1)</script>'), false);
+
+  const ws = createSeedWorkspace();
+  const base = ws.pages['page-welcome'];
+  const maliciousPage = {
+    ...base,
+    title: 'Safe <script>evil()</script> Title',
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Click me',
+              marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
+            },
+            {
+              type: 'text',
+              text: ' and safe',
+              marks: [{ type: 'link', attrs: { href: 'https://example.org/docs' } }],
+            },
+          ],
+        },
+        {
+          type: 'mermaidBlock',
+          attrs: { code: 'flowchart LR\n  A[Start] --> B[Finish]' },
+        },
+      ],
+    },
+  };
+
+  const subPage = ws.pages['page-engineering'];
+  const html = exportPageToStandaloneHtml(maliciousPage, {
+    subPages: [subPage],
+    syncedBlocks: ws.syncedBlocks,
+    workspaceName: ws.workspaceName,
+  });
+
+  assert.ok(html.startsWith('<!doctype html>'));
+  assert.ok(!html.includes('<script>evil()</script>'));
+  assert.ok(html.includes('&lt;script&gt;evil()&lt;/script&gt;'));
+  assert.ok(!html.includes('javascript:alert(1)'));
+  assert.ok(html.includes('https://example.org/docs'));
+  assert.ok(html.includes('<svg'), 'Mermaid diagram exported as inline SVG');
+  assert.ok(html.includes(escapeHtml(subPage.title)), 'Sub-page bundled in exported HTML');
+});
+
+test('markdownCodec round-trips sectionEmbed, audioNote, and pdfEmbed blocks cleanly', () => {
+  const ws = createSeedWorkspace();
+  const base = ws.pages['page-welcome'];
+  const pageWithMedia = {
+    ...base,
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'sectionEmbed',
+          attrs: { pageId: 'page-engineering', heading: 'Local-First Core' },
+        },
+        {
+          type: 'audioNote',
+          attrs: { src: 'folio-asset://voice-123', title: 'Standup Memo', durationSec: 42 },
+        },
+        {
+          type: 'pdfEmbed',
+          attrs: { src: 'folio-asset://spec-456', title: 'Architecture Spec.pdf' },
+        },
+      ],
+    },
+  };
+
+  const md = exportPageToMarkdown(pageWithMedia);
+  assert.ok(md.includes('<!-- section-embed:'));
+  assert.ok(md.includes('<!-- audio-note:'));
+  assert.ok(md.includes('<!-- pdf-embed:'));
+
+  const imported = importMarkdownToPageDraft(md, 'Media');
+  const nodes = imported.content.content ?? [];
+  const sec = nodes.find((n) => n.type === 'sectionEmbed');
+  const aud = nodes.find((n) => n.type === 'audioNote');
+  const pdf = nodes.find((n) => n.type === 'pdfEmbed');
+
+  assert.equal(sec?.attrs?.pageId, 'page-engineering');
+  assert.equal(sec?.attrs?.heading, 'Local-First Core');
+  assert.equal(aud?.attrs?.src, 'folio-asset://voice-123');
+  assert.equal(aud?.attrs?.durationSec, 42);
+  assert.equal(pdf?.attrs?.src, 'folio-asset://spec-456');
+  assert.equal(pdf?.attrs?.title, 'Architecture Spec.pdf');
+});
+
 
 
 

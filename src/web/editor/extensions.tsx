@@ -21,18 +21,25 @@ import {
   ExternalLink,
   FileText,
   GitBranch,
+  Link2,
   ListTree,
+  Mic,
   Pencil,
   Plus,
+  Quote,
   RefreshCw,
   Sigma,
+  Square,
   Table,
   Trash2,
   Ungroup,
+  Upload,
 } from 'lucide-react';
 import type { NotionColor, RichDocNode } from '../types';
 import { parseMermaidDiagram } from '../core/diagramEngine';
 import { NOTION_COLOR_ORDER, NOTION_COLORS } from '../core/palette';
+import { extractPageSections, resolveSectionEmbed } from '../core/sectionTransclusion';
+import { resolveAssetUrl, saveAssetBlob } from '../core/storage';
 import { useWorkspace } from '../store/WorkspaceContext';
 import { AssetImage } from '../components/common/AssetImage';
 import { EmojiPicker, PageIcon } from '../components/common/EmojiPicker';
@@ -2588,5 +2595,637 @@ export const SyncedBlockExtension = Node.create({
     return ReactNodeViewRenderer(SyncedBlockNodeView);
   },
 });
+
+// ---------------------------------------------------------------------------
+// 16. Live Section Transclusion ([[Page#Heading]] Live Embedded Section)
+// ---------------------------------------------------------------------------
+const SectionEmbedNodeView: React.FC<NodeViewProps> = ({ node, updateAttributes, deleteNode, editor }) => {
+  const { workspace, selectPage } = useWorkspace();
+  const pageId = (node.attrs.pageId as string) || '';
+  const heading = (node.attrs.heading as string) || '';
+  const editable = editor.isEditable;
+
+  const activePages = useMemo(
+    () =>
+      Object.values(workspace.pages)
+        .filter((p) => p.trashedAt === null && p.kind === 'page')
+        .sort((a, b) => a.title.localeCompare(b.title)),
+    [workspace.pages]
+  );
+
+  const selectedPage = pageId ? workspace.pages[pageId] : undefined;
+  const availableSections = useMemo(
+    () => (selectedPage ? extractPageSections(selectedPage) : []),
+    [selectedPage]
+  );
+
+  const resolved = useMemo(
+    () => (pageId ? resolveSectionEmbed(workspace.pages, pageId, heading) : null),
+    [workspace.pages, pageId, heading]
+  );
+  const isResolvedValid = Boolean(resolved && !resolved.missingHeading);
+
+  return (
+    <NodeViewWrapper className="my-2.5" contentEditable={false}>
+      <div className="rounded-lg border border-[var(--accent)]/35 bg-[var(--accent)]/[0.04] p-3">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+          <div className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--accent)]">
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            <span>Live Section Transclusion</span>
+            {editable && (
+              <>
+                <select
+                  aria-label="Source page for section embed"
+                  value={pageId}
+                  onChange={(e) => {
+                    const nextPageId = e.target.value;
+                    const nextPage = workspace.pages[nextPageId];
+                    const secs = nextPage ? extractPageSections(nextPage) : [];
+                    updateAttributes({
+                      pageId: nextPageId,
+                      heading: secs[0]?.headingText ?? '',
+                    });
+                  }}
+                  className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)] focus:outline-none"
+                >
+                  <option value="">Choose page...</option>
+                  {activePages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.icon ? `${p.icon} ` : ''}
+                      {p.title || 'Untitled'}
+                    </option>
+                  ))}
+                </select>
+                {selectedPage && availableSections.length > 0 && (
+                  <select
+                    aria-label="Heading section to embed"
+                    value={heading}
+                    onChange={(e) => updateAttributes({ heading: e.target.value })}
+                    className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)] focus:outline-none"
+                  >
+                    {availableSections.map((sec) => (
+                      <option key={sec.headingText} value={sec.headingText}>
+                        # {sec.headingText}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1">
+            {isResolvedValid && resolved && (
+              <button
+                type="button"
+                onClick={() => selectPage(resolved.page.id)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--accent)] hover:bg-[var(--accent)]/12"
+              >
+                <ExternalLink className="h-3 w-3" />
+                Open source
+              </button>
+            )}
+            {editable && (
+              <button
+                type="button"
+                aria-label="Delete section embed"
+                onClick={deleteNode}
+                className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[#FDEBEC] hover:text-[#D44C47]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isResolvedValid && resolved ? (
+          <div className="rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2.5">
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[var(--foreground)]">
+              <span>{resolved.page.icon || '📄'}</span>
+              <span>{resolved.page.title || 'Untitled'}</span>
+              {resolved.headingText && (
+                <>
+                  <span className="text-[var(--muted-foreground)]">#</span>
+                  <span>{resolved.headingText}</span>
+                </>
+              )}
+            </div>
+            <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--foreground)]/90">
+              {resolved.plainText || 'Section currently has no body text.'}
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-md border border-dashed border-[var(--border)] px-3 py-2 text-xs text-[var(--muted-foreground)]">
+            {pageId
+              ? 'Selected section could not be found — choose another page or heading above.'
+              : 'Pick any Folio page and heading above to transclude its live content here.'}
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const SectionEmbedExtension = Node.create({
+  name: 'sectionEmbed',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      pageId: { default: '' },
+      heading: { default: '' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="section-embed"]',
+        getAttrs: (el) => ({
+          pageId: (el as HTMLElement).getAttribute('data-page-id') || '',
+          heading: (el as HTMLElement).getAttribute('data-heading') || '',
+        }),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'div',
+      mergeAttributes({
+        'data-type': 'section-embed',
+        'data-page-id': HTMLAttributes.pageId || '',
+        'data-heading': HTMLAttributes.heading || '',
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(SectionEmbedNodeView);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 17. Local Offline Audio Voice Note Block (MediaRecorder + File Upload)
+// ---------------------------------------------------------------------------
+const AudioNoteNodeView: React.FC<NodeViewProps> = ({ node, updateAttributes, deleteNode, editor }) => {
+  const { showToast } = useWorkspace();
+  const src = (node.attrs.src as string) || '';
+  const title = (node.attrs.title as string) || 'Voice Note';
+  const durationSec = typeof node.attrs.durationSec === 'number' ? node.attrs.durationSec : 0;
+  const editable = editor.isEditable;
+
+  const [audioUrl, setAudioUrl] = useState<string>('');
+  const [recording, setRecording] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!src) {
+      setAudioUrl('');
+      return;
+    }
+    void resolveAssetUrl(src).then((resolvedUrl) => {
+      if (active) setAudioUrl(resolvedUrl);
+    });
+    return () => {
+      active = false;
+    };
+  }, [src]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+    };
+  }, []);
+
+  const startRecording = async () => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast('Microphone recording unavailable here — upload a local audio file instead');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      chunksRef.current = [];
+      const mr = new MediaRecorder(stream);
+      recorderRef.current = mr;
+      const startedAt = Date.now();
+      setElapsedSec(0);
+      setRecording(true);
+      timerRef.current = window.setInterval(() => {
+        setElapsedSec(Math.round((Date.now() - startedAt) / 1000));
+      }, 500);
+
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      mr.onstop = async () => {
+        if (timerRef.current !== null) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+        setRecording(false);
+        const blob = new Blob(chunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        if (blob.size > 0) {
+          const uri = await saveAssetBlob(blob);
+          const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+          updateAttributes({ src: uri, durationSec: secs });
+          showToast('Voice note saved offline');
+        }
+      };
+      mr.start();
+    } catch {
+      showToast('Microphone permission denied — you can upload an audio file instead');
+      setRecording(false);
+    }
+  };
+
+  const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
+  };
+
+  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('audio/') && !/\.(mp3|wav|ogg|webm|m4a)$/i.test(file.name)) {
+      showToast('Please select a valid audio file');
+      return;
+    }
+    const uri = await saveAssetBlob(file);
+    updateAttributes({ src: uri, title: file.name.replace(/\.[^.]+$/, '') || 'Voice Note' });
+    showToast('Audio saved offline');
+  };
+
+  const fmtTime = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  return (
+    <NodeViewWrapper className="my-2.5" contentEditable={false}>
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--sidebar-bg)]/60 p-3">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="audio/*"
+          onChange={handleAudioUpload}
+          className="hidden"
+        />
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400">
+              <Mic className="h-3.5 w-3.5" />
+            </span>
+            <input
+              type="text"
+              disabled={!editable}
+              aria-label="Voice note title"
+              value={title}
+              onChange={(e) => updateAttributes({ title: e.target.value })}
+              className="min-w-[120px] bg-transparent text-xs font-semibold text-[var(--foreground)] focus:outline-none"
+            />
+            {durationSec > 0 && !recording && (
+              <span className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
+                {fmtTime(durationSec)}
+              </span>
+            )}
+          </div>
+          {editable && (
+            <div className="flex items-center gap-1.5">
+              {recording ? (
+                <button
+                  type="button"
+                  onClick={stopRecording}
+                  className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-700"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  Stop ({fmtTime(elapsedSec)})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void startRecording()}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                >
+                  <Mic className="h-3 w-3 text-rose-500" />
+                  {src ? 'Re-record' : 'Record'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+              >
+                <Upload className="h-3 w-3" />
+                Upload
+              </button>
+              <button
+                type="button"
+                aria-label="Delete voice note"
+                onClick={deleteNode}
+                className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[#FDEBEC] hover:text-[#D44C47]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {audioUrl ? (
+          <audio controls src={audioUrl} className="h-9 w-full" />
+        ) : (
+          <div className="rounded border border-dashed border-[var(--border)] px-3 py-2 text-xs text-[var(--muted-foreground)]">
+            {recording
+              ? 'Recording local voice note into IndexedDB...'
+              : 'Click Record to capture a microphone memo offline, or Upload a local audio file.'}
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const AudioNoteExtension = Node.create({
+  name: 'audioNote',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      src: { default: '' },
+      title: { default: 'Voice Note' },
+      durationSec: { default: 0 },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="audio-note"]',
+        getAttrs: (el) => ({
+          src: (el as HTMLElement).getAttribute('data-src') || '',
+          title: (el as HTMLElement).getAttribute('data-title') || 'Voice Note',
+          durationSec: Number((el as HTMLElement).getAttribute('data-duration') || '0') || 0,
+        }),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'div',
+      mergeAttributes({
+        'data-type': 'audio-note',
+        'data-src': HTMLAttributes.src || '',
+        'data-title': HTMLAttributes.title || 'Voice Note',
+        'data-duration': String(HTMLAttributes.durationSec || 0),
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(AudioNoteNodeView);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 18. Local PDF Viewer & Highlight Quote Capture Block
+// ---------------------------------------------------------------------------
+const PdfEmbedNodeView: React.FC<NodeViewProps> = ({
+  node,
+  updateAttributes,
+  deleteNode,
+  editor,
+  getPos,
+}) => {
+  const { showToast } = useWorkspace();
+  const src = (node.attrs.src as string) || '';
+  const title = (node.attrs.title as string) || 'Local PDF Document';
+  const editable = editor.isEditable;
+
+  const [pdfUrl, setPdfUrl] = useState<string>('');
+  const [expanded, setExpanded] = useState(true);
+  const [quoteText, setQuoteText] = useState('');
+  const [pageNum, setPageNum] = useState('1');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!src) {
+      setPdfUrl('');
+      return;
+    }
+    void resolveAssetUrl(src).then((resolved) => {
+      if (active) setPdfUrl(resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [src]);
+
+  const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      showToast('Please select a PDF file');
+      return;
+    }
+    const uri = await saveAssetBlob(file);
+    updateAttributes({ src: uri, title: file.name });
+    showToast(`PDF "${file.name}" saved offline`);
+  };
+
+  const handleInsertHighlightQuote = () => {
+    const cleaned = quoteText.trim();
+    if (!cleaned) return;
+    const pos = typeof getPos === 'function' ? getPos() : null;
+    if (typeof pos !== 'number') return;
+    const insertAt = pos + node.nodeSize;
+    const citation = `— ${title}${pageNum.trim() ? `, p. ${pageNum.trim()}` : ''}`;
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(insertAt, {
+        type: 'blockquote',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: `"${cleaned}" ` },
+              { type: 'text', text: citation, marks: [{ type: 'italic' }] },
+            ],
+          },
+        ],
+      })
+      .run();
+    setQuoteText('');
+    showToast('Highlight quote inserted below PDF');
+  };
+
+  const safePdfBlobUrl = pdfUrl.startsWith('blob:') ? pdfUrl : '';
+
+  return (
+    <NodeViewWrapper className="my-3" contentEditable={false}>
+      <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)]">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          onChange={handlePdfUpload}
+          className="hidden"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sidebar-bg)]/60 px-3 py-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileText className="h-4 w-4 shrink-0 text-red-500" />
+            <span className="truncate font-semibold text-[var(--foreground)]">{title}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {safePdfBlobUrl && (
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                className="rounded px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              >
+                {expanded ? 'Collapse' : 'Expand'}
+              </button>
+            )}
+            {editable && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                >
+                  <Upload className="h-3 w-3" />
+                  {src ? 'Replace PDF' : 'Upload PDF'}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Delete PDF block"
+                  onClick={deleteNode}
+                  className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[#FDEBEC] hover:text-[#D44C47]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {safePdfBlobUrl && expanded ? (
+          <iframe
+            src={safePdfBlobUrl}
+            title={title}
+            className="h-[380px] w-full border-0 bg-[var(--sidebar-bg)]"
+          />
+        ) : !safePdfBlobUrl ? (
+          <div className="px-4 py-6 text-center text-xs text-[var(--muted-foreground)]">
+            <p>Upload any local PDF to read it offline and capture cited highlight quotes into your notes.</p>
+            {editable && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Choose Local PDF
+              </button>
+            )}
+          </div>
+        ) : null}
+
+        {editable && (
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] bg-[var(--sidebar-bg)]/40 px-3 py-2">
+            <Quote className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={quoteText}
+              onChange={(e) => setQuoteText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleInsertHighlightQuote();
+                }
+              }}
+              placeholder="Paste or type a PDF highlight quote to save as cited block..."
+              className="min-w-[180px] flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={pageNum}
+              onChange={(e) => setPageNum(e.target.value)}
+              aria-label="PDF page number"
+              placeholder="p."
+              className="w-12 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-center text-xs text-[var(--foreground)] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleInsertHighlightQuote}
+              disabled={!quoteText.trim()}
+              className="rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+            >
+              Cite Quote
+            </button>
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const PdfEmbedExtension = Node.create({
+  name: 'pdfEmbed',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      src: { default: '' },
+      title: { default: 'Local PDF Document' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="pdf-embed"]',
+        getAttrs: (el) => ({
+          src: (el as HTMLElement).getAttribute('data-src') || '',
+          title: (el as HTMLElement).getAttribute('data-title') || 'Local PDF Document',
+        }),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'div',
+      mergeAttributes({
+        'data-type': 'pdf-embed',
+        'data-src': HTMLAttributes.src || '',
+        'data-title': HTMLAttributes.title || 'Local PDF Document',
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(PdfEmbedNodeView);
+  },
+});
+
 
 

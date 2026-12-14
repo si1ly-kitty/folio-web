@@ -265,6 +265,25 @@ function renderBlockNodes(nodes?: RichDocNode[], indent = ''): string {
         blocks.push(`${indent}<!-- synced-block: ${JSON.stringify({ syncId, title })} -->`);
         break;
       }
+      case 'sectionEmbed': {
+        const pageId = typeof node.attrs?.pageId === 'string' ? node.attrs.pageId : '';
+        const heading = typeof node.attrs?.heading === 'string' ? node.attrs.heading : '';
+        blocks.push(`${indent}<!-- section-embed: ${JSON.stringify({ pageId, heading })} -->`);
+        break;
+      }
+      case 'audioNote': {
+        const src = typeof node.attrs?.src === 'string' ? node.attrs.src : '';
+        const title = typeof node.attrs?.title === 'string' ? node.attrs.title : 'Voice Note';
+        const durationSec = typeof node.attrs?.durationSec === 'number' ? node.attrs.durationSec : 0;
+        blocks.push(`${indent}<!-- audio-note: ${JSON.stringify({ src, title, durationSec })} -->`);
+        break;
+      }
+      case 'pdfEmbed': {
+        const src = typeof node.attrs?.src === 'string' ? node.attrs.src : '';
+        const title = typeof node.attrs?.title === 'string' ? node.attrs.title : 'Document.pdf';
+        blocks.push(`${indent}<!-- pdf-embed: ${JSON.stringify({ src, title })} -->`);
+        break;
+      }
       default: {
         if (node.content) {
           blocks.push(renderBlockNodes(node.content, indent));
@@ -679,6 +698,59 @@ function parseMarkdownBlockLines(lines: string[]): RichDocNode[] {
         }
       } catch {
         // Ignore malformed synced block comment
+      }
+      i++;
+      continue;
+    }
+
+    const sectionEmbedMatch = /^<!--\s*section-embed:\s*(\{.*\})\s*-->$/.exec(trimmed);
+    if (sectionEmbedMatch) {
+      try {
+        const meta = JSON.parse(sectionEmbedMatch[1]) as { pageId?: string; heading?: string };
+        content.push({
+          type: 'sectionEmbed',
+          attrs: { pageId: meta.pageId ?? '', heading: meta.heading ?? '' },
+        });
+      } catch {
+        // Ignore malformed section embed comment
+      }
+      i++;
+      continue;
+    }
+
+    const audioNoteMatch = /^<!--\s*audio-note:\s*(\{.*\})\s*-->$/.exec(trimmed);
+    if (audioNoteMatch) {
+      try {
+        const meta = JSON.parse(audioNoteMatch[1]) as {
+          src?: string;
+          title?: string;
+          durationSec?: number;
+        };
+        content.push({
+          type: 'audioNote',
+          attrs: {
+            src: meta.src ?? '',
+            title: meta.title ?? 'Voice Note',
+            durationSec: typeof meta.durationSec === 'number' ? meta.durationSec : 0,
+          },
+        });
+      } catch {
+        // Ignore malformed audio note comment
+      }
+      i++;
+      continue;
+    }
+
+    const pdfEmbedMatch = /^<!--\s*pdf-embed:\s*(\{.*\})\s*-->$/.exec(trimmed);
+    if (pdfEmbedMatch) {
+      try {
+        const meta = JSON.parse(pdfEmbedMatch[1]) as { src?: string; title?: string };
+        content.push({
+          type: 'pdfEmbed',
+          attrs: { src: meta.src ?? '', title: meta.title ?? 'Document.pdf' },
+        });
+      } catch {
+        // Ignore malformed pdf embed comment
       }
       i++;
       continue;

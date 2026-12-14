@@ -85,6 +85,74 @@
   color-scheme: dark;
 }
 
+/* Curated Offline Theme Studio Palettes */
+:root[data-theme-preset="sepia"] {
+  --background: #f8f3e8;
+  --sidebar-bg: #efe8d8;
+  --popover-bg: #fbf7ee;
+  --surface-hover: rgba(74, 59, 41, 0.07);
+  --border: rgba(74, 59, 41, 0.12);
+  --border-strong: rgba(74, 59, 41, 0.25);
+  --foreground: #3b2f24;
+  --muted-foreground: rgba(59, 47, 36, 0.66);
+  --scrollbar-thumb: #cfc4ad;
+  --scrollbar-thumb-hover: #b3a488;
+  color-scheme: light;
+}
+
+:root[data-theme-preset="oled"] {
+  --background: #000000;
+  --sidebar-bg: #0b0b0c;
+  --popover-bg: #121214;
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --foreground: rgba(255, 255, 255, 0.9);
+  --muted-foreground: rgba(255, 255, 255, 0.58);
+  --scrollbar-thumb: #2b2b2e;
+  --scrollbar-thumb-hover: #44444a;
+  color-scheme: dark;
+}
+
+:root[data-theme-preset="nord"] {
+  --background: #2e3440;
+  --sidebar-bg: #272c36;
+  --popover-bg: #3b4252;
+  --surface-hover: rgba(216, 222, 233, 0.08);
+  --border: rgba(216, 222, 233, 0.12);
+  --border-strong: rgba(216, 222, 233, 0.24);
+  --foreground: #eceff4;
+  --muted-foreground: #adb7c8;
+  --scrollbar-thumb: #4c566a;
+  --scrollbar-thumb-hover: #5e6a82;
+  color-scheme: dark;
+}
+
+:root[data-theme-preset="tokyo"] {
+  --background: #1a1b26;
+  --sidebar-bg: #16161e;
+  --popover-bg: #24283b;
+  --surface-hover: rgba(192, 202, 245, 0.08);
+  --border: rgba(192, 202, 245, 0.11);
+  --border-strong: rgba(192, 202, 245, 0.24);
+  --foreground: #c0caf5;
+  --muted-foreground: #7f88ad;
+  --scrollbar-thumb: #3b4261;
+  --scrollbar-thumb-hover: #545c7e;
+  color-scheme: dark;
+}
+
+/* Zen Focus Typewriter Paragraph Spotlight */
+.zen-spotlight .ProseMirror > * {
+  transition: opacity 180ms ease;
+  opacity: 0.42;
+}
+.zen-spotlight .ProseMirror > *:hover,
+.zen-spotlight .ProseMirror > *:focus-within,
+.zen-spotlight .ProseMirror > .is-active-block {
+  opacity: 1;
+}
+
 /* Native <dialog> top-layer modal containment (layered so Tailwind utilities apply cleanly) */
 @layer base {
   dialog:modal {

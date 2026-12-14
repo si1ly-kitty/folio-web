@@ -6,7 +6,7 @@ import { AssetImage } from './AssetImage';
 
 export const PageIcon: React.FC<{
   icon: string;
-  kind?: 'page' | 'database';
+  kind?: 'page' | 'database' | 'canvas';
   className?: string;
   fallbackIcon?: React.ReactNode;
 }> = ({ icon, className = 'text-sm leading-none', fallbackIcon }) => {

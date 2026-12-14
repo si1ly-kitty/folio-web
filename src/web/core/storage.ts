@@ -1,9 +1,12 @@
 import type {
+  CanvasState,
   DatabaseSchema,
+  FlashcardReviewState,
   PageRecord,
   RichDocNode,
   SyncedBlockRecord,
   ThemeMode,
+  ThemePreset,
   WorkspaceData,
 } from '../types';
 import type { EncryptedVaultEnvelope } from './vaultCrypto';
@@ -41,6 +44,11 @@ export interface WorkspaceMetaRecord {
   workspaceName: string;
   activePageId: string;
   themeMode: ThemeMode;
+  themePreset?: ThemePreset;
+  accentColor?: string;
+  writingGoalWords?: number;
+  flashcardProgress?: Record<string, FlashcardReviewState>;
+  dailyActivity?: Record<string, number>;
 }
 
 export interface DirtyWorkspaceDelta {
@@ -175,6 +183,11 @@ export async function loadWorkspaceFromIndexedDb(): Promise<WorkspaceData | null
             ? meta.activePageId
             : pagesArr[0]?.id ?? '',
         themeMode: meta.themeMode ?? 'auto',
+        themePreset: meta.themePreset ?? 'default',
+        accentColor: meta.accentColor ?? '',
+        writingGoalWords: meta.writingGoalWords ?? 500,
+        flashcardProgress: meta.flashcardProgress ?? {},
+        dailyActivity: meta.dailyActivity ?? {},
         pages,
         databases,
         syncedBlocks: syncedBlocks ?? {},
@@ -239,6 +252,11 @@ export async function saveWorkspaceToIndexedDb(workspace: WorkspaceData): Promis
       workspaceName: workspace.workspaceName,
       activePageId: workspace.activePageId,
       themeMode: workspace.themeMode,
+      themePreset: workspace.themePreset ?? 'default',
+      accentColor: workspace.accentColor ?? '',
+      writingGoalWords: workspace.writingGoalWords ?? 500,
+      flashcardProgress: workspace.flashcardProgress ?? {},
+      dailyActivity: workspace.dailyActivity ?? {},
     };
     metaStore.put(meta, 'workspace');
     if (workspace.syncedBlocks) {
@@ -493,7 +511,7 @@ export function collectReferencedAssetIds(workspace: WorkspaceData): Set<string>
   };
   const walkNode = (node: RichDocNode | undefined): void => {
     if (!node) return;
-    if (node.type === 'image') {
+    if (node.type === 'image' || node.type === 'audioNote' || node.type === 'pdfEmbed') {
       maybeAdd(node.attrs?.src);
     }
     if (node.content) {
@@ -810,7 +828,9 @@ export async function restoreAssetsFromBackup(
     if (
       !entry ||
       typeof entry.dataUrl !== 'string' ||
-      !/^data:image\/[a-z0-9.+-]+;base64,/i.test(entry.dataUrl)
+      !/^data:(image\/[a-z0-9.+-]+|audio\/[a-z0-9.+-]+|application\/pdf);base64,/i.test(
+        entry.dataUrl
+      )
     ) {
       continue;
     }
@@ -1001,7 +1021,16 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
       id: rawPage.id,
       parentId: typeof rawPage.parentId === 'string' ? rawPage.parentId : null,
       databaseId: typeof rawPage.databaseId === 'string' ? rawPage.databaseId : null,
-      kind: rawPage.kind === 'database' ? 'database' : 'page',
+      parentRowId: typeof rawPage.parentRowId === 'string' ? rawPage.parentRowId : null,
+      blockedByRowIds: Array.isArray(rawPage.blockedByRowIds)
+        ? rawPage.blockedByRowIds.filter((x): x is string => typeof x === 'string')
+        : undefined,
+      kind:
+        rawPage.kind === 'database'
+          ? 'database'
+          : rawPage.kind === 'canvas'
+          ? 'canvas'
+          : 'page',
       title: typeof rawPage.title === 'string' ? rawPage.title : 'Untitled',
       icon: sanitizePageIcon(rawPage.icon),
       cover: sanitizeCover(rawPage.cover),
@@ -1020,6 +1049,9 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
       content: isPlainRecord(rawPage.content)
         ? sanitizeRichDocNode(rawPage.content)
         : { type: 'doc', content: [{ type: 'paragraph' }] },
+      canvas: isPlainRecord(rawPage.canvas)
+        ? (rawPage.canvas as unknown as CanvasState)
+        : undefined,
       trashedAt: typeof rawPage.trashedAt === 'number' ? rawPage.trashedAt : null,
       createdAt: typeof rawPage.createdAt === 'number' ? rawPage.createdAt : Date.now(),
       updatedAt: typeof rawPage.updatedAt === 'number' ? rawPage.updatedAt : Date.now(),
@@ -1045,6 +1077,7 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
       activeViewId: typeof rawDb.activeViewId === 'string' ? rawDb.activeViewId : '',
       rowIds: Array.isArray(rawDb.rowIds) ? rawDb.rowIds : [],
       templates: Array.isArray(rawDb.templates) ? rawDb.templates : undefined,
+      automations: Array.isArray(rawDb.automations) ? rawDb.automations : undefined,
     };
   }
 
@@ -1061,6 +1094,16 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
     }
   }
 
+  const validPresets: ThemePreset[] = ['default', 'sepia', 'oled', 'nord', 'tokyo'];
+  const parsedPreset =
+    typeof parsed.themePreset === 'string' && validPresets.includes(parsed.themePreset as ThemePreset)
+      ? (parsed.themePreset as ThemePreset)
+      : 'default';
+  const parsedAccent =
+    typeof parsed.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.accentColor)
+      ? parsed.accentColor
+      : '';
+
   const workspace: WorkspaceData = {
     version: typeof parsed.version === 'number' ? parsed.version : 1,
     workspaceName:
@@ -1070,6 +1113,12 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
     pages: normalizedPages,
     databases: normalizedDatabases,
     syncedBlocks: normalizedSyncedBlocks,
+    flashcardProgress: isPlainRecord(parsed.flashcardProgress)
+      ? (parsed.flashcardProgress as Record<string, FlashcardReviewState>)
+      : {},
+    dailyActivity: isPlainRecord(parsed.dailyActivity)
+      ? (parsed.dailyActivity as Record<string, number>)
+      : {},
     activePageId:
       typeof parsed.activePageId === 'string' && normalizedPages[parsed.activePageId]
         ? parsed.activePageId
@@ -1078,6 +1127,12 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
       parsed.themeMode === 'light' || parsed.themeMode === 'dark' || parsed.themeMode === 'auto'
         ? parsed.themeMode
         : 'auto',
+    themePreset: parsedPreset,
+    accentColor: parsedAccent,
+    writingGoalWords:
+      typeof parsed.writingGoalWords === 'number' && parsed.writingGoalWords >= 50
+        ? Math.min(50000, Math.round(parsed.writingGoalWords))
+        : 500,
   };
 
   const assets = isPlainRecord(parsed.assets)

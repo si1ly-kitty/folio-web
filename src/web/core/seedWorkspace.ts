@@ -157,6 +157,27 @@ export function createSeedWorkspace(): WorkspaceData {
           visiblePropertyIds: ['status', 'priority', 'due'],
           cardCover: 'cover',
         },
+        {
+          id: 'view-roadmap-form',
+          name: 'Intake Form',
+          type: 'form',
+          filters: [],
+          sorts: [],
+          visiblePropertyIds: ['title', 'status', 'priority', 'tags', 'points', 'due'],
+        },
+      ],
+      automations: [
+        {
+          id: 'auto-roadmap-verify',
+          name: 'Auto-verify completed items',
+          enabled: true,
+          triggerType: 'propertyEquals',
+          triggerColumnId: 'status',
+          triggerValue: 'Done',
+          actionType: 'setProperty',
+          actionColumnId: 'shipped',
+          actionValue: true,
+        },
       ],
       templates: [
         {
@@ -564,6 +585,44 @@ export function createSeedWorkspace(): WorkspaceData {
             type: 'syncedBlock',
             attrs: { syncId: 'sync-offline-pledge', title: 'Workspace Principles' },
           },
+          {
+            type: 'heading',
+            attrs: { level: 2 },
+            content: [{ type: 'text', text: 'Study Flashcards' }],
+          },
+          {
+            type: 'toggle',
+            attrs: { summary: 'What storage engine powers Folio offline? #flashcard', open: false },
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Multi-store IndexedDB with incremental per-page dirty writes and optional local folder Markdown mirroring.',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'toggle',
+            attrs: {
+              summary: 'How does Zero-Knowledge Vault Encryption protect local notes? #flashcard',
+              open: false,
+            },
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'PBKDF2-HMAC-SHA256 (310,000 iterations) derives an AES-256-GCM key entirely in-browser via Web Crypto API.',
+                  },
+                ],
+              },
+            ],
+          },
         ],
       },
       trashedAt: null,
@@ -683,6 +742,41 @@ export function createSeedWorkspace(): WorkspaceData {
               },
             ],
           },
+          {
+            type: 'taskList',
+            content: [
+              {
+                type: 'taskItem',
+                attrs: { checked: false },
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      {
+                        type: 'text',
+                        text: 'Review weekly goals & archive completed notes @weekly @2026-12-21 #habits',
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                type: 'taskItem',
+                attrs: { checked: false },
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      {
+                        type: 'text',
+                        text: 'Back up encrypted offline workspace snapshot @monthly @2026-12-28 #ops',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
         ],
       },
       trashedAt: null,
@@ -783,6 +877,7 @@ export function createSeedWorkspace(): WorkspaceData {
       id: 'row-rm-3',
       parentId: 'page-roadmap',
       databaseId: roadmapDbId,
+      blockedByRowIds: ['row-rm-1'],
       kind: 'page',
       title: 'Local Folder Sync (Markdown + JSON)',
       icon: '💾',
@@ -823,6 +918,8 @@ export function createSeedWorkspace(): WorkspaceData {
       id: 'row-rm-4',
       parentId: 'page-roadmap',
       databaseId: roadmapDbId,
+      parentRowId: 'row-rm-3',
+      blockedByRowIds: ['row-rm-2'],
       kind: 'page',
       title: 'Wikilink Graph & Inline Backlinks',
       icon: '🔗',
@@ -1025,6 +1122,81 @@ export function createSeedWorkspace(): WorkspaceData {
       updatedAt: now - 1 * day,
       order: 2,
     },
+
+    'page-canvas-arch': {
+      id: 'page-canvas-arch',
+      parentId: 'page-welcome',
+      databaseId: null,
+      kind: 'canvas',
+      title: 'Architecture Canvas',
+      icon: '🎨',
+      cover: null,
+      favorite: true,
+      locked: false,
+      fontStyle: 'default',
+      smallText: false,
+      fullWidth: true,
+      pageProperties: [],
+      dbValues: {},
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+      canvas: {
+        nodes: [
+          {
+            id: 'cn-1',
+            type: 'page',
+            x: 80,
+            y: 80,
+            width: 240,
+            height: 132,
+            text: '',
+            color: 'blue',
+            pageId: 'page-welcome',
+          },
+          {
+            id: 'cn-2',
+            type: 'sticky',
+            x: 410,
+            y: 64,
+            width: 230,
+            height: 150,
+            text: 'Local-First Core\n• IndexedDB v2 multi-store\n• Zero cloud / Zero accounts\n• AES-256-GCM vault lock',
+            color: 'yellow',
+          },
+          {
+            id: 'cn-3',
+            type: 'page',
+            x: 410,
+            y: 265,
+            width: 240,
+            height: 132,
+            text: '',
+            color: 'green',
+            pageId: 'page-engineering',
+          },
+          {
+            id: 'cn-4',
+            type: 'shape',
+            x: 730,
+            y: 155,
+            width: 210,
+            height: 118,
+            text: 'Offline Databases\nTable · Board · Timeline\nChart · Gallery · Form',
+            color: 'purple',
+            shape: 'rounded',
+          },
+        ],
+        edges: [
+          { id: 'ce-1', fromNodeId: 'cn-1', toNodeId: 'cn-2', label: 'Persists via' },
+          { id: 'ce-2', fromNodeId: 'cn-2', toNodeId: 'cn-3', label: 'Spec' },
+          { id: 'ce-3', fromNodeId: 'cn-2', toNodeId: 'cn-4', label: 'Drives' },
+        ],
+        strokes: [],
+      },
+      trashedAt: null,
+      createdAt: now - 1 * day,
+      updatedAt: now - 1 * hour,
+      order: 0,
+    },
   };
 
   return {
@@ -1041,7 +1213,18 @@ export function createSeedWorkspace(): WorkspaceData {
         updatedAt: now - 30 * 60 * 1000,
       },
     },
+    flashcardProgress: {},
+    dailyActivity: {
+      '2026-12-10': 4,
+      '2026-12-11': 7,
+      '2026-12-12': 5,
+      '2026-12-13': 9,
+      '2026-12-14': 6,
+    },
     activePageId: 'page-welcome',
     themeMode: 'auto',
+    themePreset: 'default',
+    accentColor: '',
+    writingGoalWords: 500,
   };
 }
