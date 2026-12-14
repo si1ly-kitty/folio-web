@@ -545,10 +545,20 @@ select:focus-visible {
   color: #ffffff;
 }
 
+/* Notion translucent cobalt text selection */
+.notion-prosemirror ::selection {
+  background: rgba(35, 131, 226, 0.24);
+}
+.dark .notion-prosemirror ::selection {
+  background: rgba(35, 131, 226, 0.36);
+}
+
 /* Print Styles */
 @media print {
   aside,
   header,
+  [data-print-hide],
+  .notion-popover,
   button[aria-label="Add block below"],
   button[aria-label="Drag or configure block"] {
     display: none !important;
@@ -559,5 +569,13 @@ select:focus-visible {
   main {
     height: auto !important;
     overflow: visible !important;
+    background: #ffffff !important;
+    color: #191919 !important;
+  }
+  table {
+    break-inside: auto;
+  }
+  tr {
+    break-inside: avoid;
   }
 }

@@ -571,15 +571,55 @@ export function evaluateFormulaExpression(
   }
 }
 
+const columnsSigCache = new WeakMap<DatabaseColumn[], string>();
+const rowFormulaCache = new WeakMap<PageRecord, Map<string, FormulaEvalResult>>();
+
+function getColumnsSignature(columns: DatabaseColumn[]): string {
+  const existing = columnsSigCache.get(columns);
+  if (existing !== undefined) return existing;
+  const sig = columns
+    .map((c) => `${c.id}:${c.name}:${c.type}:${c.formula ?? ''}`)
+    .join('\u0001');
+  columnsSigCache.set(columns, sig);
+  return sig;
+}
+
+function isVolatileFormula(formula: string): boolean {
+  return /\b(now|daysuntil)\s*\(/i.test(formula);
+}
+
 export function evaluateFormulaColumn(
   row: PageRecord,
   column: DatabaseColumn,
   columns: DatabaseColumn[]
 ): FormulaEvalResult {
+  const formula = column.formula ?? '';
+  const canCache = !isVolatileFormula(formula);
+  const cacheKey = canCache
+    ? `${column.id}\u0000${formula}\u0000${getColumnsSignature(columns)}`
+    : '';
+
+  if (canCache) {
+    const perRow = rowFormulaCache.get(row);
+    const cached = perRow?.get(cacheKey);
+    if (cached) return cached;
+  }
+
   const visited = new Set<string>([column.id]);
-  return evaluateFormulaExpression(column.formula ?? '', {
+  const result = evaluateFormulaExpression(formula, {
     row,
     columns,
     visitedColumnIds: visited,
   });
+
+  if (canCache) {
+    let perRow = rowFormulaCache.get(row);
+    if (!perRow) {
+      perRow = new Map<string, FormulaEvalResult>();
+      rowFormulaCache.set(row, perRow);
+    }
+    perRow.set(cacheKey, result);
+  }
+
+  return result;
 }

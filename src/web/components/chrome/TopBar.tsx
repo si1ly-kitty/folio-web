@@ -15,6 +15,7 @@ import { PageOptionsPopover } from './PageOptionsPopover';
 
 interface TopBarProps {
   sidebarOpen: boolean;
+  scrolled?: boolean;
   onToggleSidebar: () => void;
   onPeekSidebar?: () => void;
   onPeekSidebarLeave?: () => void;
@@ -37,6 +38,7 @@ function formatEditedShort(ts: number): string {
 
 export const TopBar: React.FC<TopBarProps> = memo(({
   sidebarOpen,
+  scrolled = false,
   onToggleSidebar,
   onPeekSidebar,
   onPeekSidebarLeave,
@@ -74,7 +76,11 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   );
 
   return (
-    <header className="relative z-30 flex h-[45px] shrink-0 items-center justify-between gap-4 border-b border-[var(--border)]/60 bg-[var(--background)]/92 px-3 backdrop-blur-sm select-none">
+    <header
+      className={`relative z-30 flex h-[45px] shrink-0 items-center justify-between gap-4 border-b bg-[var(--background)]/92 px-3 backdrop-blur-sm select-none transition-colors ${
+        scrolled ? 'border-[var(--border)]/80' : 'border-transparent'
+      }`}
+    >
       {/* Left Zone: Sidebar toggle + History + Breadcrumbs */}
       <div className="flex min-w-0 items-center gap-1">
         {!sidebarOpen && (

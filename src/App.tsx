@@ -78,6 +78,7 @@ const FolioWorkspaceShell: React.FC = () => {
   const [trashOpen, setTrashOpen] = useState(false);
   const [localSyncOpen, setLocalSyncOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [pageScrolled, setPageScrolled] = useState(false);
   const [findTrigger, setFindTrigger] = useState(0);
   const [findReplaceTrigger, setFindReplaceTrigger] = useState(0);
   const [peekFindTrigger, setPeekFindTrigger] = useState(0);
@@ -102,6 +103,10 @@ const FolioWorkspaceShell: React.FC = () => {
       setSidebarPeek(false);
     }, delayMs);
   }, []);
+
+  useEffect(() => {
+    setPageScrolled(false);
+  }, [activePage?.id]);
 
   // Global Notion & Linux/KDE desktop keyboard shortcuts
   useEffect(() => {
@@ -249,6 +254,7 @@ const FolioWorkspaceShell: React.FC = () => {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar
           sidebarOpen={sidebarOpen}
+          scrolled={pageScrolled}
           onToggleSidebar={() => {
             setSidebarPeek(false);
             setSidebarOpen((v) => !v);
@@ -267,6 +273,7 @@ const FolioWorkspaceShell: React.FC = () => {
           findTrigger={findTrigger}
           findReplaceTrigger={findReplaceTrigger}
           dbSearchTrigger={dbSearchTrigger}
+          onScrollChange={setPageScrolled}
         />
       </div>
 

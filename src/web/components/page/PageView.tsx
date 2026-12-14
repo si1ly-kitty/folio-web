@@ -49,12 +49,14 @@ interface PageViewProps {
   findTrigger?: number;
   findReplaceTrigger?: number;
   dbSearchTrigger?: number;
+  onScrollChange?: (scrolled: boolean) => void;
 }
 
 export const PageView: React.FC<PageViewProps> = ({
   findTrigger = 0,
   findReplaceTrigger = 0,
   dbSearchTrigger = 0,
+  onScrollChange,
 }) => {
   const { workspace, workspaceResetEpoch, isHydrating, activePage, updatePage, createPage } =
     useWorkspace();
@@ -79,10 +81,18 @@ export const PageView: React.FC<PageViewProps> = ({
 
   useEffect(() => {
     const main = mainRef.current;
-    if (!main || headings.length < 2) return;
+    if (!main) return;
     let rafId: number | null = null;
-    const updateActive = () => {
+    let lastScrolled = main.scrollTop > 4;
+    onScrollChange?.(lastScrolled);
+    const updateOnScroll = () => {
       rafId = null;
+      const nextScrolled = main.scrollTop > 4;
+      if (nextScrolled !== lastScrolled) {
+        lastScrolled = nextScrolled;
+        onScrollChange?.(nextScrolled);
+      }
+      if (headings.length < 2) return;
       const pm = editorContainerRef.current?.querySelector('.ProseMirror');
       if (!pm) return;
       const headingEls = pm.querySelectorAll('h1, h2, h3');
@@ -97,14 +107,14 @@ export const PageView: React.FC<PageViewProps> = ({
     };
     const onScroll = () => {
       if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(updateActive);
+      rafId = window.requestAnimationFrame(updateOnScroll);
     };
     main.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       main.removeEventListener('scroll', onScroll);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [headings.length, activePage?.id]);
+  }, [isHydrating, headings.length, activePage?.id, onScrollChange]);
 
   const triggerFocusEditor = useCallback(
     (pos: 'start' | 'end') => {
@@ -141,7 +151,7 @@ export const PageView: React.FC<PageViewProps> = ({
   if (isHydrating) {
     return (
       <main className="flex-1 overflow-y-auto bg-[var(--background)]">
-        <div className="mx-auto max-w-[820px] px-6 pt-20 sm:px-14">
+        <div className="mx-auto max-w-[788px] px-6 pt-20 sm:px-10">
           <div className="h-9 w-64 animate-pulse rounded-md bg-[var(--surface-hover)]" />
           <div className="mt-6 space-y-3">
             <div className="h-4 w-full animate-pulse rounded bg-[var(--surface-hover)]/70" />
@@ -192,7 +202,7 @@ export const PageView: React.FC<PageViewProps> = ({
   const isWide = activePage.fullWidth || activePage.kind === 'database';
   const columnWidthClass = isWide
     ? 'max-w-none px-6 sm:px-[96px]'
-    : 'max-w-[820px] mx-auto px-6 sm:px-14';
+    : 'max-w-[788px] mx-auto px-6 sm:px-10';
 
   return (
     <EditorBridgeProvider renderInlineDatabase={renderInlineDatabase}>
@@ -207,6 +217,7 @@ export const PageView: React.FC<PageViewProps> = ({
         {/* Notion Signature Right-Margin Heading Tick Outline */}
         {headings.length >= 2 && (
           <div
+            data-print-hide
             onMouseEnter={() => setOutlineOpen(true)}
             onMouseLeave={() => setOutlineOpen(false)}
             className="fixed right-4 top-28 z-20 hidden xl:block"

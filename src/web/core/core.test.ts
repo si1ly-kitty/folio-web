@@ -734,5 +734,68 @@ test('markdownCodec round-trips custom YAML pageProperties and string percentage
   assert.equal(img0?.attrs?.caption, 'Offline flow');
 });
 
+test('evaluateFormulaColumn memoizes immutable rows and invalidates on row or schema change', () => {
+  const ws = createSeedWorkspace();
+  const db = ws.databases['db-product-roadmap'];
+  const scoreCol = db.columns.find((c) => c.id === 'weight')!;
+  const row = ws.pages[db.rowIds[0]];
+
+  // Same immutable row & schema hits the WeakMap cache (exact object identity)
+  const first = evaluateFormulaColumn(row, scoreCol, db.columns);
+  const second = evaluateFormulaColumn(row, scoreCol, db.columns);
+  assert.equal(first, second);
+  assert.equal(first.value, 10);
+
+  // Cloning the row with an updated Effort value invalidates and recalculates
+  const effortCol = db.columns.find((c) => c.type === 'number')!;
+  const updatedRow = {
+    ...row,
+    dbValues: { ...row.dbValues, [effortCol.id]: 8 },
+  };
+  const third = evaluateFormulaColumn(updatedRow, scoreCol, db.columns);
+  assert.notEqual(third, first);
+  assert.equal(third.value, 16);
+
+  // Changing the formula expression on the column also invalidates for the same row
+  const changedCol = { ...scoreCol, formula: 'prop("Effort (d)") * 3' };
+  const fourth = evaluateFormulaColumn(row, changedCol, db.columns);
+  assert.notEqual(fourth, first);
+  assert.equal(fourth.value, 15);
+
+  // Volatile date formulas (now()) bypass the cache
+  const nowCol = { ...scoreCol, id: 'today-formula', formula: 'now()' };
+  const n1 = evaluateFormulaColumn(row, nowCol, db.columns);
+  const n2 = evaluateFormulaColumn(row, nowCol, db.columns);
+  assert.notEqual(n1, n2);
+  assert.equal(typeof n1.value, 'string');
+});
+
+test('groupRowsByColumn groups rows by checkbox and status with hideEmptyGroups support', () => {
+  const ws = createSeedWorkspace();
+  const db = ws.databases['db-product-roadmap'];
+  const rows = db.rowIds.map((id) => ws.pages[id]);
+  const statusCol = db.columns.find((c) => c.id === 'status')!;
+  const statusGroups = groupRowsByColumn(rows, statusCol, { hideEmptyGroups: true });
+  assert.ok(statusGroups.length >= 2);
+  assert.ok(statusGroups.every((g) => g.rows.length > 0));
+
+  const checkboxCol = { id: 'shipped', name: 'Shipped', type: 'checkbox' as const };
+  const rowsWithCheck = rows.map((r, i) => ({
+    ...r,
+    dbValues: { ...r.dbValues, shipped: i % 2 === 0 },
+  }));
+  const checkGroups = groupRowsByColumn(rowsWithCheck, checkboxCol);
+  assert.equal(checkGroups.length, 2);
+  assert.equal(checkGroups[0].label, 'Checked');
+  assert.equal(checkGroups[1].label, 'Unchecked');
+  assert.equal(checkGroups[0].rows.length + checkGroups[1].rows.length, rows.length);
+
+  // All unchecked with hideEmptyGroups returns only Unchecked
+  const allFalse = rows.map((r) => ({ ...r, dbValues: { ...r.dbValues, shipped: false } }));
+  const nonEmptyCheck = groupRowsByColumn(allFalse, checkboxCol, { hideEmptyGroups: true });
+  assert.equal(nonEmptyCheck.length, 1);
+  assert.equal(nonEmptyCheck[0].label, 'Unchecked');
+});
+
 
 

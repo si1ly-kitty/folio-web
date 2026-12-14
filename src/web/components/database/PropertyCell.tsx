@@ -10,6 +10,7 @@ interface PropertyCellProps {
   formulaError?: string;
   readOnly?: boolean;
   compact?: boolean;
+  align?: 'left' | 'right';
   wrapText?: boolean;
   onChange: (nextVal: PropertyValue) => void;
   onAddOption?: (option: PropertyOption) => void;
@@ -45,6 +46,7 @@ export const PropertyCell: React.FC<PropertyCellProps> = memo(({
   formulaError,
   readOnly = false,
   compact = false,
+  align,
   wrapText = false,
   onChange,
   onAddOption,
@@ -112,7 +114,7 @@ export const PropertyCell: React.FC<PropertyCellProps> = memo(({
       return (
         <span
           className={`block truncate font-mono text-[13px] tabular-nums text-[var(--foreground)] ${
-            compact ? 'text-left' : 'text-right'
+            align === 'left' || compact ? 'text-left' : 'text-right'
           }`}
         >
           {formatNumberForColumn(value, column)}
@@ -428,8 +430,8 @@ export const PropertyCell: React.FC<PropertyCellProps> = memo(({
               setEditingNumber(true);
             }
           }}
-          className={`w-full font-mono text-[13px] tabular-nums text-[var(--foreground)] hover:bg-[var(--surface-hover)]/50 rounded px-1 ${
-            compact ? 'text-left' : 'text-right'
+          className={`w-full font-mono text-[13px] tabular-nums text-[var(--foreground)] hover:bg-[var(--surface-hover)]/50 rounded ${
+            align === 'left' || compact ? 'text-left px-0' : 'text-right px-1'
           }`}
         >
           {hasNum ? (
@@ -483,7 +485,7 @@ export const PropertyCell: React.FC<PropertyCellProps> = memo(({
         }}
         placeholder="—"
         className={`w-full bg-transparent font-mono text-[13px] tabular-nums text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/50 focus:outline-none ${
-          compact ? 'text-left' : 'text-right'
+          align === 'left' || compact ? 'text-left' : 'text-right'
         }`}
       />
     );

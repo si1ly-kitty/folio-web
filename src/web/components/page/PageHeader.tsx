@@ -193,7 +193,7 @@ export const PageHeader: React.FC<PageHeaderProps> = memo(({ page, backlinks, on
   const isWide = page.fullWidth || page.kind === 'database';
   const columnWidthClass = isWide
     ? 'max-w-none px-6 sm:px-[96px]'
-    : 'max-w-[820px] mx-auto px-6 sm:px-14';
+    : 'max-w-[788px] mx-auto px-6 sm:px-10';
   const displayCoverPosY = dragCoverPosY ?? page.cover?.positionY ?? 50;
 
   return (
@@ -235,7 +235,7 @@ export const PageHeader: React.FC<PageHeaderProps> = memo(({ page, backlinks, on
             onPointerCancel={() => {
               if (coverDragRef.current) coverDragRef.current.active = false;
             }}
-            className={`relative h-[200px] w-full overflow-hidden border-b border-[var(--border)] bg-[var(--sidebar-bg)] select-none ${
+            className={`relative h-[24vh] min-h-[168px] max-h-[240px] w-full overflow-hidden border-b border-[var(--border)]/50 bg-[var(--sidebar-bg)] select-none ${
               repositioningCover && page.cover.type === 'image' ? 'cursor-ns-resize touch-none' : ''
             }`}
           >

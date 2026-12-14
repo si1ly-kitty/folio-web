@@ -1,7 +1,11 @@
 import React from 'react';
-import { Copy, Download, Lock, Monitor, Moon, Sun, Trash2 } from 'lucide-react';
+import { ClipboardCopy, Copy, Download, Lock, Monitor, Moon, Printer, Sun, Trash2 } from 'lucide-react';
 import type { PageFontStyle, PageRecord, ThemeMode } from '../../types';
-import { countWordsInDoc, exportPageToMarkdown } from '../../core/markdownCodec';
+import {
+  countWordsInDoc,
+  exportPageToMarkdown,
+  extractPlainTextFromDoc,
+} from '../../core/markdownCodec';
 import { triggerFileDownload } from '../../core/storage';
 import { useWorkspace } from '../../store/WorkspaceContext';
 
@@ -36,7 +40,9 @@ const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => voi
 export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({ page, onClose }) => {
   const { workspace, updatePage, duplicatePage, trashPage, setThemeMode, showToast } = useWorkspace();
 
+  const plainText = page.kind !== 'database' ? extractPlainTextFromDoc(page.content) : '';
   const wordCount = countWordsInDoc(page.content);
+  const charCount = plainText.length;
   const readMins = Math.max(1, Math.ceil(wordCount / 220));
   const editedTime = new Date(page.updatedAt).toLocaleString(undefined, {
     month: 'short',
@@ -45,12 +51,28 @@ export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({ page, on
     minute: '2-digit',
   });
 
+  const handleCopyMd = async () => {
+    const md = exportPageToMarkdown(page);
+    try {
+      await navigator.clipboard.writeText(md);
+      showToast('Copied page as Markdown');
+    } catch {
+      showToast('Could not access clipboard');
+    }
+    onClose();
+  };
+
   const handleExportMd = async () => {
     const md = exportPageToMarkdown(page);
     const safeName = (page.title || 'Untitled').replace(/[<>:"/\\|?*]/g, '').trim() || 'Untitled';
     const ok = await triggerFileDownload(`${safeName}.md`, md, 'text/markdown;charset=utf-8');
     if (ok) showToast(`Exported "${safeName}.md"`);
     onClose();
+  };
+
+  const handlePrint = () => {
+    onClose();
+    window.setTimeout(() => window.print(), 60);
   };
 
   return (
@@ -178,15 +200,33 @@ export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({ page, on
           <span>Duplicate</span>
         </button>
         {page.kind !== 'database' && (
-          <button
-            type="button"
-            onClick={handleExportMd}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
-          >
-            <Download className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-            <span>Export Markdown</span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={handleCopyMd}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+            >
+              <ClipboardCopy className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Copy as Markdown</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportMd}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+            >
+              <Download className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Export Markdown</span>
+            </button>
+          </>
         )}
+        <button
+          type="button"
+          onClick={handlePrint}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+        >
+          <Printer className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+          <span>Print / Save PDF</span>
+        </button>
         <button
           type="button"
           onClick={() => {
@@ -204,7 +244,8 @@ export const PageOptionsPopover: React.FC<PageOptionsPopoverProps> = ({ page, on
       <div className="mt-2 border-t border-[var(--border)] px-1.5 pt-2 text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
         {page.kind !== 'database' && (
           <div className="tabular-nums">
-            {wordCount} {wordCount === 1 ? 'word' : 'words'} · {readMins} min read
+            {wordCount.toLocaleString()} {wordCount === 1 ? 'word' : 'words'} ·{' '}
+            {charCount.toLocaleString()} chars · {readMins} min read
           </div>
         )}
         <div className="tabular-nums">Last edited {editedTime}</div>

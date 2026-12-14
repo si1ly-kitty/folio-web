@@ -326,6 +326,31 @@ export function groupRowsByColumn(
     return [{ key: '__all__', label: 'All Items', option: null, rows }];
   }
 
+  if (column.type === 'checkbox') {
+    const checkedGroup: BoardGroup = {
+      key: 'true',
+      label: 'Checked',
+      option: { id: 'checked', name: 'Checked', color: 'green' },
+      rows: [],
+    };
+    const uncheckedGroup: BoardGroup = {
+      key: 'false',
+      label: 'Unchecked',
+      option: { id: 'unchecked', name: 'Unchecked', color: 'gray' },
+      rows: [],
+    };
+    for (const row of rows) {
+      if (getRowCellValue(row, column) === true) checkedGroup.rows.push(row);
+      else uncheckedGroup.rows.push(row);
+    }
+    const groups = [checkedGroup, uncheckedGroup];
+    if (options?.hideEmptyGroups) {
+      const nonEmpty = groups.filter((g) => g.rows.length > 0);
+      return nonEmpty.length > 0 ? nonEmpty : groups;
+    }
+    return groups;
+  }
+
   const groups: BoardGroup[] = [];
   const byKey = new Map<string, BoardGroup>();
 

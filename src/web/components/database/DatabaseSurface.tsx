@@ -18,6 +18,7 @@ import {
   GripVertical,
   Hash,
   Kanban,
+  Layers,
   LayoutGrid,
   Link2,
   List,
@@ -286,6 +287,81 @@ function getAnchoredFixedRect(
   };
 }
 
+const DebouncedRowTitleInput: React.FC<{
+  rowId: string;
+  value: string;
+  disabled?: boolean;
+  onCommit: (nextTitle: string) => void;
+}> = ({ rowId, value, disabled = false, onCommit }) => {
+  const [draft, setDraft] = useState(value);
+  const focusedRef = useRef(false);
+  const timerRef = useRef<number | null>(null);
+  const latestDraftRef = useRef(value);
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(value);
+      latestDraftRef.current = value;
+    }
+  }, [rowId, value]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [rowId]);
+
+  const flush = (val: string) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (val !== value) {
+      onCommitRef.current(val);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      disabled={disabled}
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        latestDraftRef.current = next;
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          onCommitRef.current(latestDraftRef.current);
+        }, 140);
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        flush(latestDraftRef.current);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          e.preventDefault();
+          flush(latestDraftRef.current);
+          e.currentTarget.blur();
+        }
+      }}
+      placeholder="Untitled"
+      className="min-w-0 flex-1 bg-transparent text-[13.5px] font-medium text-[var(--foreground)] focus:outline-none"
+    />
+  );
+};
+
 export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
   databaseId,
   inline = false,
@@ -325,6 +401,8 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
     anchor: HTMLElement;
   } | null>(null);
   const [propsMenuOpen, setPropsMenuOpen] = useState(false);
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [dbMoreMenuOpen, setDbMoreMenuOpen] = useState(false);
   const [colMenuState, setColMenuState] = useState<{
     columnId: string;
@@ -384,13 +462,23 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
   }, [db, activeView, rawRows, quickSearch]);
 
   const groupableColumns = useMemo(
-    () => (db ? db.columns.filter((c) => c.type === 'status' || c.type === 'select') : []),
+    () =>
+      db
+        ? db.columns.filter(
+            (c) => c.type === 'status' || c.type === 'select' || c.type === 'checkbox'
+          )
+        : [],
     [db]
   );
 
   const activeGroupColumn = useMemo(() => {
     if (!db || !activeView) return undefined;
     return db.columns.find((c) => c.id === activeView.groupByColumnId) ?? groupableColumns[0];
+  }, [db, activeView, groupableColumns]);
+
+  const explicitGroupColumn = useMemo(() => {
+    if (!db || !activeView || !activeView.groupByColumnId) return undefined;
+    return groupableColumns.find((c) => c.id === activeView.groupByColumnId);
   }, [db, activeView, groupableColumns]);
 
   const dateColumns = useMemo(
@@ -417,6 +505,16 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
           })
         : [],
     [activeView?.type, activeView?.hideEmptyGroups, processedRows, activeGroupColumn]
+  );
+
+  const tableOrListGroups = useMemo(
+    () =>
+      (activeView?.type === 'table' || activeView?.type === 'list') && explicitGroupColumn
+        ? groupRowsByColumn(processedRows, explicitGroupColumn, {
+            hideEmptyGroups: Boolean(activeView.hideEmptyGroups),
+          })
+        : [],
+    [activeView?.type, activeView?.hideEmptyGroups, processedRows, explicitGroupColumn]
   );
 
   const calendarCells = useMemo(
@@ -996,6 +1094,96 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
             </label>
           )}
 
+          {(activeView.type === 'table' || activeView.type === 'list') &&
+            groupableColumns.length > 0 &&
+            (!readOnly || Boolean(explicitGroupColumn)) && (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={() => setGroupMenuOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] whitespace-nowrap shrink-0 transition-colors ${
+                    explicitGroupColumn
+                      ? 'bg-[var(--accent)]/10 font-medium text-[var(--accent)]'
+                      : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                  } disabled:opacity-70`}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>
+                    {explicitGroupColumn ? `Group: ${explicitGroupColumn.name}` : 'Group'}
+                  </span>
+                </button>
+
+                {groupMenuOpen && !readOnly && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setGroupMenuOpen(false)}
+                    />
+                    <div className="absolute right-0 top-8 z-40 w-52 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-1.5 text-xs notion-popover">
+                      <div className="mb-1 px-2 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)]">
+                        Group by
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updateDatabaseView(db.id, activeView.id, { groupByColumnId: undefined });
+                          setGroupMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                      >
+                        <span>None</span>
+                        {!explicitGroupColumn && (
+                          <Check className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        )}
+                      </button>
+                      {groupableColumns.map((col) => {
+                        const active = explicitGroupColumn?.id === col.id;
+                        return (
+                          <button
+                            key={col.id}
+                            type="button"
+                            onClick={() => {
+                              updateDatabaseView(db.id, activeView.id, {
+                                groupByColumnId: col.id,
+                              });
+                              setCollapsedGroups({});
+                              setGroupMenuOpen(false);
+                            }}
+                            className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              {columnIcon(col.type)}
+                              <span className="truncate">{col.name}</span>
+                            </span>
+                            {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                          </button>
+                        );
+                      })}
+                      {explicitGroupColumn && (
+                        <div className="mt-1 border-t border-[var(--border)] pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateDatabaseView(db.id, activeView.id, {
+                                hideEmptyGroups: !activeView.hideEmptyGroups,
+                              })
+                            }
+                            className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                          >
+                            <span>Hide empty groups</span>
+                            {activeView.hideEmptyGroups && (
+                              <Check className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
           {activeView.type === 'calendar' && dateColumns.length > 1 && (
             <label className="inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)]">
               <span className="hidden sm:inline">By:</span>
@@ -1514,10 +1702,10 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
           )}
 
           <table className="w-full border-collapse text-left">
-            <thead className="sticky top-0 z-10 bg-[var(--background)]">
+            <thead className="sticky top-0 z-20 bg-[var(--background)]">
               <tr className="border-b border-[var(--border)] text-[12px] font-medium text-[var(--muted-foreground)]">
                 {!readOnly && (
-                  <th className="w-8 px-1.5 py-2 text-center font-normal">
+                  <th className="sticky left-0 z-30 w-8 min-w-[32px] bg-[var(--background)] px-1.5 py-2 text-center font-normal">
                     <input
                       ref={selectAllCheckboxRef}
                       type="checkbox"
@@ -1539,12 +1727,15 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                 )}
                 {visibleTableColumns.map((col) => {
                   const effWidth = resizingCol?.id === col.id ? resizingCol.width : (col.width ?? 160);
+                  const isTitleCol = col.type === 'title';
                   return (
                     <th
                       key={col.id}
                       style={{ width: effWidth, minWidth: effWidth }}
-                      className={`group/th relative border-r border-[var(--border)]/70 px-2.5 py-2 font-normal last:border-r-0 ${
-                        col.type === 'number' ? 'text-right' : 'text-left'
+                      className={`group/th relative border-r border-[var(--border)]/70 px-2.5 py-2 text-left font-normal last:border-r-0 ${
+                        isTitleCol
+                          ? `sticky ${readOnly ? 'left-0' : 'left-8'} z-30 bg-[var(--background)] shadow-[1px_0_0_0_var(--border)]`
+                          : ''
                       }`}
                     >
                       <button
@@ -1559,9 +1750,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                             cur?.columnId === col.id ? null : { columnId: col.id, anchor }
                           );
                         }}
-                        className={`inline-flex w-full items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[var(--surface-hover)] ${
-                          col.type === 'number' ? 'flex-row-reverse' : ''
-                        } disabled:hover:bg-transparent`}
+                        className="inline-flex w-full items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[var(--surface-hover)] disabled:hover:bg-transparent"
                       >
                         {columnIcon(col.type)}
                         <span className="truncate">{col.name}</span>
@@ -1596,184 +1785,269 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
               </tr>
             </thead>
             <tbody>
-              {processedRows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={visibleTableColumns.length + (readOnly ? 0 : 2)}
-                    className="py-8 text-center text-sm text-[var(--muted-foreground)]"
-                  >
-                    No rows match your current filter.
-                  </td>
-                </tr>
-              ) : (
-                processedRows.map((row) => {
-                  const canReorderTable = !readOnly && activeView.sorts.length === 0;
+              {(() => {
+                const renderTableRow = (row: PageRecord) => {
+                  const canReorderTable = !readOnly && activeView.sorts.length === 0 && !explicitGroupColumn;
                   const isRowDropOver = dragOverRowId === row.id;
                   const isSelected = selectedRowIds.has(row.id);
                   return (
-                  <tr
-                    key={row.id}
-                    draggable={canReorderTable && dragHandleRowId === row.id}
-                    onDragStart={(e) => {
-                      if (!canReorderTable || dragHandleRowId !== row.id) {
+                    <tr
+                      key={row.id}
+                      draggable={canReorderTable && dragHandleRowId === row.id}
+                      onDragStart={(e) => {
+                        if (!canReorderTable || dragHandleRowId !== row.id) {
+                          e.preventDefault();
+                          return;
+                        }
+                        setDraggedRowId(row.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', row.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedRowId(null);
+                        setDragHandleRowId(null);
+                        setDragOverRowId(null);
+                      }}
+                      onDragOver={(e) => {
+                        if (!canReorderTable || !draggedRowId || draggedRowId === row.id) return;
                         e.preventDefault();
-                        return;
-                      }
-                      setDraggedRowId(row.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', row.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggedRowId(null);
-                      setDragHandleRowId(null);
-                      setDragOverRowId(null);
-                    }}
-                    onDragOver={(e) => {
-                      if (!canReorderTable || !draggedRowId || draggedRowId === row.id) return;
-                      e.preventDefault();
-                      setDragOverRowId(row.id);
-                    }}
-                    onDragLeave={(e) => {
-                      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-                      if (dragOverRowId === row.id) setDragOverRowId(null);
-                    }}
-                    onDrop={(e) => {
-                      if (!canReorderTable || !draggedRowId || draggedRowId === row.id) return;
-                      e.preventDefault();
-                      reorderDatabaseRow(db.id, draggedRowId, row.id, 'before');
-                      setDraggedRowId(null);
-                      setDragHandleRowId(null);
-                      setDragOverRowId(null);
-                    }}
-                    className={`group/row min-h-[32px] border-b border-[var(--border)] hover:bg-[var(--surface-hover)]/60 transition-colors ${
-                      isSelected ? 'bg-[var(--accent)]/5' : ''
-                    } ${isRowDropOver ? 'border-t-2 border-t-[#2383E2]' : ''}`}
-                  >
-                    {!readOnly && (
-                      <td className="px-1.5 py-1 text-center align-middle">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${row.title || 'row'}`}
-                          checked={isSelected}
-                          onChange={(e) => {
-                            setSelectedRowIds((prev) => {
-                              const next = new Set(prev);
-                              if (e.target.checked) next.add(row.id);
-                              else next.delete(row.id);
-                              return next;
-                            });
-                          }}
-                          className={`h-3.5 w-3.5 rounded border-[var(--border-strong)] accent-[var(--accent)] cursor-pointer transition-opacity ${
-                            isSelected ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100 focus:opacity-100'
-                          }`}
-                        />
-                      </td>
-                    )}
-                    {visibleTableColumns.map((col) => (
-                      <td
-                        key={col.id}
-                        className="min-h-[32px] border-r border-[var(--border)] px-2 py-1 align-middle last:border-r-0 focus-within:ring-1 focus-within:ring-inset focus-within:ring-[#2383E2]"
-                      >
-                        {col.type === 'title' ? (
-                          <div className="relative flex items-center gap-1.5 pr-1">
-                            {canReorderTable && (
-                              <span
-                                role="button"
-                                tabIndex={-1}
-                                aria-label="Drag to reorder row"
-                                onPointerDown={() => setDragHandleRowId(row.id)}
-                                onPointerUp={() => setDragHandleRowId(null)}
-                                className="inline-flex shrink-0 cursor-grab items-center rounded p-0.5 text-[var(--muted-foreground)]/40 opacity-0 group-hover/row:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] active:cursor-grabbing"
-                              >
-                                <GripVertical className="h-3 w-3" />
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              disabled={readOnly}
-                              aria-label="Change row icon"
-                              onClick={(e) => {
-                                if (readOnly) return;
-                                e.stopPropagation();
-                                const anchor = e.currentTarget;
-                                setRowIconPicker((cur) =>
-                                  cur?.rowId === row.id ? null : { rowId: row.id, anchor }
+                        setDragOverRowId(row.id);
+                      }}
+                      onDragLeave={(e) => {
+                        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                        if (dragOverRowId === row.id) setDragOverRowId(null);
+                      }}
+                      onDrop={(e) => {
+                        if (!canReorderTable || !draggedRowId || draggedRowId === row.id) return;
+                        e.preventDefault();
+                        reorderDatabaseRow(db.id, draggedRowId, row.id, 'before');
+                        setDraggedRowId(null);
+                        setDragHandleRowId(null);
+                        setDragOverRowId(null);
+                      }}
+                      className={`group/row min-h-[34px] border-b border-[var(--border)] hover:bg-[var(--surface-hover)]/60 transition-colors ${
+                        isSelected ? 'bg-[var(--accent)]/5' : ''
+                      } ${isRowDropOver ? 'border-t-2 border-t-[#2383E2]' : ''}`}
+                    >
+                      {!readOnly && (
+                        <td className="sticky left-0 z-10 w-8 min-w-[32px] bg-[var(--background)] px-1.5 py-1 text-center align-middle group-hover/row:bg-[var(--surface-hover)]/60">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${row.title || 'row'}`}
+                            checked={isSelected}
+                            onChange={(e) => {
+                              setSelectedRowIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(row.id);
+                                else next.delete(row.id);
+                                return next;
+                              });
+                            }}
+                            className={`h-3.5 w-3.5 rounded border-[var(--border-strong)] accent-[var(--accent)] cursor-pointer transition-opacity ${
+                              isSelected ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100 focus:opacity-100'
+                            }`}
+                          />
+                        </td>
+                      )}
+                      {visibleTableColumns.map((col) => {
+                        const isTitleCol = col.type === 'title';
+                        return (
+                          <td
+                            key={col.id}
+                            className={`min-h-[34px] border-r border-[var(--border)] px-2 py-1 align-middle last:border-r-0 focus-within:ring-1 focus-within:ring-inset focus-within:ring-[#2383E2] ${
+                              isTitleCol
+                                ? `sticky ${readOnly ? 'left-0' : 'left-8'} z-10 bg-[var(--background)] group-hover/row:bg-[var(--background)] shadow-[1px_0_0_0_var(--border)]`
+                                : ''
+                            }`}
+                          >
+                            {isTitleCol ? (
+                              <div className="relative flex items-center gap-1.5 pr-1">
+                                {canReorderTable && (
+                                  <span
+                                    role="button"
+                                    tabIndex={-1}
+                                    aria-label="Drag to reorder row"
+                                    onPointerDown={() => setDragHandleRowId(row.id)}
+                                    onPointerUp={() => setDragHandleRowId(null)}
+                                    className="inline-flex shrink-0 cursor-grab items-center rounded p-0.5 text-[var(--muted-foreground)]/40 opacity-0 group-hover/row:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] active:cursor-grabbing"
+                                  >
+                                    <GripVertical className="h-3 w-3" />
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={readOnly}
+                                  aria-label="Change row icon"
+                                  onClick={(e) => {
+                                    if (readOnly) return;
+                                    e.stopPropagation();
+                                    const anchor = e.currentTarget;
+                                    setRowIconPicker((cur) =>
+                                      cur?.rowId === row.id ? null : { rowId: row.id, anchor }
+                                    );
+                                  }}
+                                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-[var(--surface-hover)] disabled:hover:bg-transparent"
+                                >
+                                  <PageIcon icon={row.icon} className="h-4 w-4 text-sm" />
+                                </button>
+                                <DebouncedRowTitleInput
+                                  rowId={row.id}
+                                  value={row.title}
+                                  disabled={readOnly}
+                                  onCommit={(nextTitle) =>
+                                    updateDatabaseRowValue(row.id, 'title', nextTitle)
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setSidePeekPageId(row.id)}
+                                  className="absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 rounded border border-[var(--border-strong)] bg-[var(--background)] px-1.5 py-0.5 text-[10.5px] font-medium tracking-wide text-[var(--muted-foreground)] shadow-sm opacity-0 group-hover/row:opacity-100 focus:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-opacity shrink-0"
+                                >
+                                  <span>OPEN</span>
+                                  <ArrowUpRight className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              (() => {
+                                const formulaEval =
+                                  col.type === 'formula'
+                                    ? evaluateFormulaColumn(row, col, db.columns)
+                                    : null;
+                                return (
+                                  <PropertyCell
+                                    column={col}
+                                    value={
+                                      formulaEval
+                                        ? formulaEval.value
+                                        : getRowCellValue(row, col, db.columns)
+                                    }
+                                    formulaError={formulaEval?.error}
+                                    readOnly={readOnly}
+                                    wrapText={Boolean(activeView.wrapped)}
+                                    onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
+                                    onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
+                                  />
                                 );
-                              }}
-                              className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-[var(--surface-hover)] disabled:hover:bg-transparent"
-                            >
-                              <PageIcon icon={row.icon} className="h-4 w-4 text-sm" />
-                            </button>
-                            <input
-                              type="text"
-                              disabled={readOnly}
-                              value={row.title}
-                              onChange={(e) =>
-                                updateDatabaseRowValue(row.id, 'title', e.target.value)
-                              }
-                              placeholder="Untitled"
-                              className="min-w-0 flex-1 bg-transparent text-[13.5px] font-medium text-[var(--foreground)] focus:outline-none"
-                            />
+                              })()
+                            )}
+                          </td>
+                        );
+                      })}
+                      {!readOnly && (
+                        <td className="px-1.5 py-1 text-center align-middle">
+                          <div className="inline-flex items-center gap-0.5 opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity">
                             <button
                               type="button"
-                              onClick={() => setSidePeekPageId(row.id)}
-                              className="absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center gap-0.5 rounded border border-[var(--border-strong)] bg-[var(--background)] px-1.5 py-0.5 text-[10.5px] font-medium tracking-wide text-[var(--muted-foreground)] opacity-0 group-hover/row:opacity-100 focus:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-opacity shrink-0"
+                              aria-label={`Duplicate ${row.title || 'row'}`}
+                              title="Duplicate row"
+                              onClick={() => duplicatePage(row.id)}
+                              className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
                             >
-                              <span>OPEN</span>
-                              <ArrowUpRight className="h-3 w-3" />
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Move ${row.title || 'row'} to trash`}
+                              title="Delete row"
+                              onClick={() => trashPage(row.id)}
+                              className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[#D44C47]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
-                        ) : (
-                          (() => {
-                            const formulaEval =
-                              col.type === 'formula'
-                                ? evaluateFormulaColumn(row, col, db.columns)
-                                : null;
-                            return (
-                              <PropertyCell
-                                column={col}
-                                value={formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns)}
-                                formulaError={formulaEval?.error}
-                                readOnly={readOnly}
-                                wrapText={Boolean(activeView.wrapped)}
-                                onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
-                                onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
-                              />
-                            );
-                          })()
-                        )}
-                      </td>
-                    ))}
-                    {!readOnly && (
-                      <td className="px-1.5 py-1 text-center align-middle">
-                        <div className="inline-flex items-center gap-0.5 opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity">
-                          <button
-                            type="button"
-                            aria-label={`Duplicate ${row.title || 'row'}`}
-                            title="Duplicate row"
-                            onClick={() => duplicatePage(row.id)}
-                            className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Move ${row.title || 'row'} to trash`}
-                            title="Delete row"
-                            onClick={() => trashPage(row.id)}
-                            className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[#D44C47]"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    )}
-                  </tr>
+                        </td>
+                      )}
+                    </tr>
                   );
-                })
-              )}
+                };
+
+                if (processedRows.length === 0) {
+                  return (
+                    <tr>
+                      <td
+                        colSpan={visibleTableColumns.length + (readOnly ? 0 : 2)}
+                        className="py-8 text-center text-sm text-[var(--muted-foreground)]"
+                      >
+                        No rows match your current filter.
+                      </td>
+                    </tr>
+                  );
+                }
+
+                if (explicitGroupColumn) {
+                  return tableOrListGroups.map((group) => {
+                    const isCollapsed = Boolean(collapsedGroups[group.key]);
+                    const colorStyle = NOTION_COLORS[group.option?.color ?? 'default'];
+                    const newRowInitialValues: Record<string, PropertyValue> =
+                      explicitGroupColumn.type === 'checkbox'
+                        ? { [explicitGroupColumn.id]: group.key === 'true' }
+                        : group.key === '__empty__'
+                        ? {}
+                        : { [explicitGroupColumn.id]: group.key };
+                    return (
+                      <React.Fragment key={`tgrp-${group.key}`}>
+                        <tr className="border-b border-[var(--border)] bg-[var(--sidebar-bg)]/55">
+                          <td
+                            colSpan={visibleTableColumns.length + (readOnly ? 0 : 2)}
+                            className="px-2 py-1.5"
+                          >
+                            <div className="sticky left-2 inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                aria-expanded={!isCollapsed}
+                                onClick={() =>
+                                  setCollapsedGroups((prev) => ({
+                                    ...prev,
+                                    [group.key]: !prev[group.key],
+                                  }))
+                                }
+                                className="flex h-5 w-5 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                              >
+                                {isCollapsed ? (
+                                  <ChevronRight className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <span
+                                className={`inline-flex items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[12px] font-medium ${colorStyle.pillClass}`}
+                              >
+                                {explicitGroupColumn.type === 'status' && group.option && (
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${colorStyle.dotClass}`}
+                                  />
+                                )}
+                                <span>{group.label}</span>
+                              </span>
+                              <span className="font-mono text-[11.5px] tabular-nums text-[var(--muted-foreground)]">
+                                {group.rows.length}
+                              </span>
+                              {!readOnly && (
+                                <button
+                                  type="button"
+                                  aria-label={`Add item to ${group.label}`}
+                                  title={`New item in ${group.label}`}
+                                  onClick={() =>
+                                    addDatabaseRow(db.id, newRowInitialValues, 'New item')
+                                  }
+                                  className="ml-0.5 flex h-5 w-5 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {!isCollapsed && group.rows.map(renderTableRow)}
+                      </React.Fragment>
+                    );
+                  });
+                }
+
+                return processedRows.map(renderTableRow);
+              })()}
             </tbody>
-            <tfoot>
+            <tfoot className="group/tfoot">
               {/* Add Row Line */}
               {!readOnly && (
                 <tr className="border-b border-[var(--border)]/60">
@@ -1791,7 +2065,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
               )}
               {/* Column Aggregation Math Row */}
               <tr className="text-[11.5px] text-[var(--muted-foreground)]">
-                {!readOnly && <td />}
+                {!readOnly && <td className="sticky left-0 bg-[var(--background)]" />}
                 {visibleTableColumns.map((col) => {
                   const agg: ColumnAggregation = activeView.aggregations?.[col.id] ?? 'none';
                   const computed = computeColumnAggregation(processedRows, col, agg, db.columns);
@@ -1801,14 +2075,22 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                       : col.type === 'checkbox'
                       ? ['none', 'count', 'percentChecked']
                       : ['none', 'count', 'notEmpty', 'empty'];
+                  const isNumericCol = col.type === 'number' || col.type === 'formula';
+                  const isTitleCol = col.type === 'title';
                   return (
                     <td
                       key={`agg-${col.id}`}
-                      className={`px-2.5 py-2 ${col.type === 'number' ? 'text-right' : 'text-left'}`}
+                      className={`px-2.5 py-2 ${isNumericCol ? 'text-right' : 'text-left'} ${
+                        isTitleCol
+                          ? `sticky ${readOnly ? 'left-0' : 'left-8'} z-10 bg-[var(--background)]`
+                          : ''
+                      }`}
                     >
                       <div
-                        className={`inline-flex items-center gap-1.5 ${
-                          col.type === 'number' ? 'flex-row-reverse' : ''
+                        className={`inline-flex items-center gap-1.5 transition-opacity ${
+                          agg === 'none'
+                            ? 'opacity-0 group-hover/tfoot:opacity-100 focus-within:opacity-100'
+                            : 'opacity-100'
                         }`}
                       >
                         <select
@@ -2602,101 +2884,170 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
       {/* ===================================================================== */}
       {/* VIEW 4: LIST VIEW (Compact Notion Document Feed)                      */}
       {/* ===================================================================== */}
-      {activeView.type === 'list' && (
-        <div className="mt-2">
-          <div className="divide-y divide-[var(--border)]/70 border-t border-b border-[var(--border)]">
-            {processedRows.length === 0 ? (
-              <div className="py-8 text-center text-sm text-[var(--muted-foreground)]">
-                No items match your current filter.
-              </div>
-            ) : (
-              processedRows.map((row) => (
-                <div
-                  key={row.id}
-                  className="group/list flex flex-wrap sm:flex-nowrap min-h-[38px] items-center justify-between gap-2 sm:gap-3 px-2 py-1.5 hover:bg-[var(--surface-hover)]/60 transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSidePeekPageId(row.id)}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                  >
-                    <PageIcon icon={row.icon} className="h-4 w-4 shrink-0 text-sm" />
-                    <span className="truncate text-[13.5px] font-medium text-[var(--foreground)] group-hover/list:text-[var(--accent)] transition-colors">
-                      {row.title || 'Untitled'}
-                    </span>
-                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)] opacity-0 group-hover/list:opacity-100 transition-opacity" />
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-2 max-w-full">
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      {activeView.visiblePropertyIds
-                        .filter((id) => id !== 'title')
-                        .slice(0, 4)
-                        .map((propId) => {
-                          const col = db.columns.find((c) => c.id === propId);
-                          if (!col) return null;
-                          const formulaEval =
-                            col.type === 'formula'
-                              ? evaluateFormulaColumn(row, col, db.columns)
-                              : null;
-                          const val = formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns);
-                          if (!formulaEval?.error && (val === null || val === '' || (Array.isArray(val) && val.length === 0))) {
-                            return null;
-                          }
-                          return (
-                            <PropertyCell
-                              key={col.id}
-                              column={col}
-                              value={val}
-                              formulaError={formulaEval?.error}
-                              compact
-                              readOnly={readOnly}
-                              onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
-                              onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
-                            />
-                          );
-                        })}
-                    </div>
-                    {!readOnly && (
-                      <div className="inline-flex items-center gap-0.5 opacity-0 group-hover/list:opacity-100 focus-within:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          aria-label={`Duplicate ${row.title || 'item'}`}
-                          onClick={() => duplicatePage(row.id)}
-                          className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Move ${row.title || 'item'} to trash`}
-                          onClick={() => trashPage(row.id)}
-                          className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[#D44C47]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-          {!readOnly && (
+      {activeView.type === 'list' && (() => {
+        const renderListRow = (row: PageRecord) => (
+          <div
+            key={row.id}
+            className="group/list flex flex-wrap sm:flex-nowrap min-h-[38px] items-center justify-between gap-2 sm:gap-3 px-2 py-1.5 hover:bg-[var(--surface-hover)]/60 transition-colors"
+          >
             <button
               type="button"
-              onClick={() => {
-                const rowId = addDatabaseRow(db.id, {});
-                setSidePeekPageId(rowId);
-              }}
-              className="mt-1.5 inline-flex items-center gap-1.5 rounded px-2 py-1.5 text-[13px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              onClick={() => setSidePeekPageId(row.id)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>New page</span>
+              <PageIcon icon={row.icon} className="h-4 w-4 shrink-0 text-sm" />
+              <span className="truncate text-[13.5px] font-medium text-[var(--foreground)] group-hover/list:text-[var(--accent)] transition-colors">
+                {row.title || 'Untitled'}
+              </span>
+              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)] opacity-0 group-hover/list:opacity-100 transition-opacity" />
             </button>
-          )}
-        </div>
-      )}
+
+            <div className="flex shrink-0 items-center gap-2 max-w-full">
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {activeView.visiblePropertyIds
+                  .filter((id) => id !== 'title')
+                  .slice(0, 4)
+                  .map((propId) => {
+                    const col = db.columns.find((c) => c.id === propId);
+                    if (!col) return null;
+                    const formulaEval =
+                      col.type === 'formula'
+                        ? evaluateFormulaColumn(row, col, db.columns)
+                        : null;
+                    const val = formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns);
+                    if (!formulaEval?.error && (val === null || val === '' || (Array.isArray(val) && val.length === 0))) {
+                      return null;
+                    }
+                    return (
+                      <PropertyCell
+                        key={col.id}
+                        column={col}
+                        value={val}
+                        formulaError={formulaEval?.error}
+                        compact
+                        readOnly={readOnly}
+                        onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
+                        onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
+                      />
+                    );
+                  })}
+              </div>
+              {!readOnly && (
+                <div className="inline-flex items-center gap-0.5 opacity-0 group-hover/list:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <button
+                    type="button"
+                    aria-label={`Duplicate ${row.title || 'item'}`}
+                    onClick={() => duplicatePage(row.id)}
+                    className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move ${row.title || 'item'} to trash`}
+                    onClick={() => trashPage(row.id)}
+                    className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[#D44C47]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+
+        return (
+          <div className="mt-2">
+            {processedRows.length === 0 ? (
+              <div className="border-t border-b border-[var(--border)] py-8 text-center text-sm text-[var(--muted-foreground)]">
+                No items match your current filter.
+              </div>
+            ) : explicitGroupColumn ? (
+              <div className="space-y-3">
+                {tableOrListGroups.map((group) => {
+                  const isCollapsed = Boolean(collapsedGroups[group.key]);
+                  const colorStyle = NOTION_COLORS[group.option?.color ?? 'default'];
+                  const newRowInitialValues: Record<string, PropertyValue> =
+                    explicitGroupColumn.type === 'checkbox'
+                      ? { [explicitGroupColumn.id]: group.key === 'true' }
+                      : group.key === '__empty__'
+                      ? {}
+                      : { [explicitGroupColumn.id]: group.key };
+                  return (
+                    <div key={`lgrp-${group.key}`}>
+                      <div className="mb-1 flex items-center gap-2 px-1">
+                        <button
+                          type="button"
+                          aria-expanded={!isCollapsed}
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({
+                              ...prev,
+                              [group.key]: !prev[group.key],
+                            }))
+                          }
+                          className="flex h-5 w-5 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-[4px] px-2 py-0.5 text-[12px] font-medium ${colorStyle.pillClass}`}
+                        >
+                          {explicitGroupColumn.type === 'status' && group.option && (
+                            <span className={`h-1.5 w-1.5 rounded-full ${colorStyle.dotClass}`} />
+                          )}
+                          <span>{group.label}</span>
+                        </span>
+                        <span className="font-mono text-[11.5px] tabular-nums text-[var(--muted-foreground)]">
+                          {group.rows.length}
+                        </span>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            aria-label={`Add item to ${group.label}`}
+                            onClick={() => {
+                              const rowId = addDatabaseRow(db.id, newRowInitialValues);
+                              setSidePeekPageId(rowId);
+                            }}
+                            className="flex h-5 w-5 items-center justify-center rounded text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {!isCollapsed && (
+                        <div className="divide-y divide-[var(--border)]/70 border-t border-b border-[var(--border)]">
+                          {group.rows.map(renderListRow)}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border)]/70 border-t border-b border-[var(--border)]">
+                {processedRows.map(renderListRow)}
+              </div>
+            )}
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  const rowId = addDatabaseRow(db.id, {});
+                  setSidePeekPageId(rowId);
+                }}
+                className="mt-1.5 inline-flex items-center gap-1.5 rounded px-2 py-1.5 text-[13px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New page</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* VIEW 5: CALENDAR VIEW (Monthly Grid by Date Property)                 */}

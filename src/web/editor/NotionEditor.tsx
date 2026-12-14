@@ -17,6 +17,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
   Code,
   Columns2,
   Columns3,
@@ -113,6 +114,7 @@ interface SlashCommandItem {
   category: SlashCategory;
   label: string;
   description: string;
+  shortcut?: string;
   keywords: string[];
   icon: React.ReactNode;
   run: (
@@ -251,6 +253,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Heading 1',
         description: 'Large section heading',
+        shortcut: '#',
         keywords: ['h1', 'heading', 'title', 'big'],
         icon: <Heading1 className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
@@ -260,6 +263,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Heading 2',
         description: 'Medium section heading',
+        shortcut: '##',
         keywords: ['h2', 'heading', 'section'],
         icon: <Heading2 className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
@@ -269,6 +273,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Heading 3',
         description: 'Small subsection heading',
+        shortcut: '###',
         keywords: ['h3', 'heading', 'sub'],
         icon: <Heading3 className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
@@ -278,6 +283,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'To-do list',
         description: 'Track tasks with checkboxes',
+        shortcut: '[]',
         keywords: ['todo', 'task', 'checkbox', 'check'],
         icon: <CheckSquare className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().toggleTaskList().run(),
@@ -287,6 +293,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Bulleted list',
         description: 'Simple unordered list',
+        shortcut: '-',
         keywords: ['bullet', 'list', 'ul', 'points'],
         icon: <List className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().toggleBulletList().run(),
@@ -296,6 +303,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Numbered list',
         description: 'Ordered sequential list',
+        shortcut: '1.',
         keywords: ['number', 'ordered', 'ol', 'list'],
         icon: <ListOrdered className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().toggleOrderedList().run(),
@@ -304,7 +312,8 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         id: 'toggle',
         category: 'Basic blocks',
         label: 'Toggle list',
-        description: 'Collapsible section (or type >>)',
+        description: 'Collapsible section',
+        shortcut: '>>',
         keywords: ['toggle', 'collapse', 'accordion', 'details'],
         icon: <ChevronRight className="h-4 w-4" />,
         run: (ed) =>
@@ -341,6 +350,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Quote',
         description: 'Capture a quotation or excerpt',
+        shortcut: '>',
         keywords: ['quote', 'blockquote', 'cite'],
         icon: <Quote className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().toggleBlockquote().run(),
@@ -350,6 +360,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Code block',
         description: 'Syntax-highlighted snippet with copy',
+        shortcut: '```',
         keywords: ['code', 'snippet', 'pre', 'terminal', 'highlight'],
         icon: <Code className="h-4 w-4" />,
         run: (ed) =>
@@ -367,6 +378,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         category: 'Basic blocks',
         label: 'Divider',
         description: 'Subtle hairline section separator',
+        shortcut: '---',
         keywords: ['divider', 'hr', 'line', 'separator'],
         icon: <Minus className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().setHorizontalRule().run(),
@@ -562,6 +574,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
       }),
       Placeholder.configure({
         includeChildren: true,
+        showOnlyCurrent: true,
         placeholder: ({ node }) => {
           if (node.type.name === 'heading') {
             return `Heading ${node.attrs.level ?? 1}`;
@@ -1935,6 +1948,26 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
               <button
                 type="button"
                 role="menuitem"
+                onClick={() => {
+                  const text = hoveredNode?.textContent?.trim() ?? '';
+                  if (text) {
+                    void navigator.clipboard
+                      ?.writeText(text)
+                      .then(() => showToast('Copied block text'))
+                      .catch(() => showToast('Could not access clipboard'));
+                  } else {
+                    showToast('Block has no text to copy');
+                  }
+                  setBlockMenuOpen(false);
+                }}
+                className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+              >
+                <ClipboardCopy className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                <span>Copy block text</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 disabled={hoveredBlock.index === 0}
                 onClick={() => {
                   reorderTopLevelBlock(hoveredBlock.index, hoveredBlock.index - 1);
@@ -2110,6 +2143,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
           <button
             type="button"
             aria-label="Bold"
+            title="Bold (Ctrl+B)"
             onClick={() => editor.chain().focus().toggleBold().run()}
             className={`rounded p-1.5 hover:bg-[var(--surface-hover)] ${
               editor.isActive('bold') ? 'text-[var(--accent)] bg-[var(--surface-hover)]' : 'text-[var(--foreground)]'
@@ -2120,6 +2154,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
           <button
             type="button"
             aria-label="Italic"
+            title="Italic (Ctrl+I)"
             onClick={() => editor.chain().focus().toggleItalic().run()}
             className={`rounded p-1.5 hover:bg-[var(--surface-hover)] ${
               editor.isActive('italic') ? 'text-[var(--accent)] bg-[var(--surface-hover)]' : 'text-[var(--foreground)]'
@@ -2130,6 +2165,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
           <button
             type="button"
             aria-label="Underline"
+            title="Underline (Ctrl+U)"
             onClick={() => editor.chain().focus().toggleUnderline().run()}
             className={`rounded p-1.5 hover:bg-[var(--surface-hover)] ${
               editor.isActive('underline') ? 'text-[var(--accent)] bg-[var(--surface-hover)]' : 'text-[var(--foreground)]'
@@ -2140,6 +2176,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
           <button
             type="button"
             aria-label="Strikethrough"
+            title="Strikethrough (Ctrl+Shift+S)"
             onClick={() => editor.chain().focus().toggleStrike().run()}
             className={`rounded p-1.5 hover:bg-[var(--surface-hover)] ${
               editor.isActive('strike') ? 'text-[var(--accent)] bg-[var(--surface-hover)]' : 'text-[var(--foreground)]'
@@ -2150,6 +2187,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
           <button
             type="button"
             aria-label="Inline code"
+            title="Inline code (Ctrl+E)"
             onClick={() => editor.chain().focus().toggleCode().run()}
             className={`rounded p-1.5 hover:bg-[var(--surface-hover)] ${
               editor.isActive('code') ? 'text-[var(--accent)] bg-[var(--surface-hover)]' : 'text-[var(--foreground)]'
@@ -2174,6 +2212,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
             <button
               type="button"
               aria-label="Add or edit link"
+              title="Add or edit link"
               onClick={() => {
                 setLinkDraft((editor.getAttributes('link').href as string) || '');
                 setBubbleState((s) => ({
@@ -2377,9 +2416,16 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]">
                       {cmd.icon}
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-medium text-[var(--foreground)] leading-tight">
-                        {cmd.label}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[13px] font-medium text-[var(--foreground)] leading-tight">
+                          {cmd.label}
+                        </span>
+                        {cmd.shortcut && (
+                          <kbd className="shrink-0 rounded border border-[var(--border)] bg-[var(--sidebar-bg)] px-1 py-0.5 font-mono text-[10px] leading-none text-[var(--muted-foreground)]">
+                            {cmd.shortcut}
+                          </kbd>
+                        )}
                       </div>
                       <div className="truncate text-[11.5px] text-[var(--muted-foreground)]">
                         {cmd.description}

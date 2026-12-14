@@ -450,6 +450,7 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
                             column={col}
                             value={cellValue}
                             formulaError={formulaResult?.error}
+                            align="left"
                             readOnly={page.locked}
                             onChange={(next) => updateDatabaseRowValue(page.id, col.id, next)}
                             onAddOption={(opt) =>
