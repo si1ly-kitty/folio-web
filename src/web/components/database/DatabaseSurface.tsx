@@ -27,6 +27,7 @@ import {
   Phone,
   Plus,
   Search,
+  Sigma,
   SlidersHorizontal,
   Table2,
   Tag,
@@ -61,6 +62,7 @@ import {
   groupRowsByColumn,
   parseCsvText,
 } from '../../core/databaseEngine';
+import { evaluateFormulaColumn } from '../../core/formulaEngine';
 import { NOTION_COLOR_ORDER, NOTION_COLORS } from '../../core/palette';
 import { triggerFileDownload } from '../../core/storage';
 import { extractPlainTextFromDoc } from '../../core/markdownCodec';
@@ -87,6 +89,7 @@ const PROPERTY_TYPE_OPTIONS: Array<{ type: PropertyType; label: string; icon: Re
   { type: 'url', label: 'URL', icon: <Link2 className="h-3.5 w-3.5" /> },
   { type: 'email', label: 'Email', icon: <Mail className="h-3.5 w-3.5" /> },
   { type: 'phone', label: 'Phone', icon: <Phone className="h-3.5 w-3.5" /> },
+  { type: 'formula', label: 'Formula', icon: <Sigma className="h-3.5 w-3.5" /> },
   { type: 'createdTime', label: 'Created time', icon: <Clock className="h-3.5 w-3.5" /> },
   { type: 'lastEditedTime', label: 'Last edited', icon: <Clock className="h-3.5 w-3.5" /> },
 ];
@@ -137,6 +140,8 @@ function columnIcon(type: PropertyType): React.ReactNode {
       return <Mail className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
     case 'phone':
       return <Phone className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
+    case 'formula':
+      return <Sigma className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
     case 'createdTime':
     case 'lastEditedTime':
       return <Clock className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />;
@@ -185,8 +190,12 @@ function buildCalendarGrid(year: number, month: number): CalendarDayCell[] {
   return cells;
 }
 
-function renderPropertyPillValue(row: PageRecord, col: DatabaseColumn): React.ReactNode {
-  const val = getRowCellValue(row, col);
+function renderPropertyPillValue(
+  row: PageRecord,
+  col: DatabaseColumn,
+  allColumns: DatabaseColumn[]
+): React.ReactNode {
+  const val = getRowCellValue(row, col, allColumns);
   if (val === null || val === '' || (Array.isArray(val) && val.length === 0)) {
     return null;
   }
@@ -247,19 +256,25 @@ function defaultOperatorForColumn(col: DatabaseColumn | undefined): FilterOperat
   return 'contains';
 }
 
-function getAnchoredFixedRect(el: HTMLElement | null, width = 224): React.CSSProperties {
+function getAnchoredFixedRect(
+  el: HTMLElement | null,
+  width = 224,
+  estimatedHeight = 240
+): React.CSSProperties {
   if (!el || typeof window === 'undefined') {
     return { position: 'fixed', top: 0, left: 0, width };
   }
   const rect = el.getBoundingClientRect();
   const spaceBelow = window.innerHeight - rect.bottom;
+  const spaceAbove = rect.top;
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-  if (spaceBelow < 240 && rect.top > 240) {
+  if (spaceBelow < estimatedHeight && spaceAbove > spaceBelow) {
     return {
       position: 'fixed',
       bottom: window.innerHeight - rect.top + 4,
       left,
       width,
+      maxHeight: Math.max(160, Math.floor(spaceAbove - 16)),
     };
   }
   return {
@@ -267,6 +282,7 @@ function getAnchoredFixedRect(el: HTMLElement | null, width = 224): React.CSSPro
     top: rect.bottom + 4,
     left,
     width,
+    maxHeight: Math.max(160, Math.floor(spaceBelow - 16)),
   };
 }
 
@@ -671,7 +687,13 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
             if (cell) rowTitle = cell;
             return;
           }
-          if (col.type === 'createdTime' || col.type === 'lastEditedTime') return;
+          if (
+            col.type === 'createdTime' ||
+            col.type === 'lastEditedTime' ||
+            col.type === 'formula'
+          ) {
+            return;
+          }
           if (col.type === 'checkbox') {
             initialValues[col.id] = /^(true|yes|1|✓|x)$/i.test(cell);
           } else if (col.type === 'number') {
@@ -1702,14 +1724,23 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                             </button>
                           </div>
                         ) : (
-                          <PropertyCell
-                            column={col}
-                            value={getRowCellValue(row, col)}
-                            readOnly={readOnly}
-                            wrapText={Boolean(activeView.wrapped)}
-                            onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
-                            onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
-                          />
+                          (() => {
+                            const formulaEval =
+                              col.type === 'formula'
+                                ? evaluateFormulaColumn(row, col, db.columns)
+                                : null;
+                            return (
+                              <PropertyCell
+                                column={col}
+                                value={formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns)}
+                                formulaError={formulaEval?.error}
+                                readOnly={readOnly}
+                                wrapText={Boolean(activeView.wrapped)}
+                                onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
+                                onAddOption={(opt) => handleAddOptionToColumn(col, opt)}
+                              />
+                            );
+                          })()
                         )}
                       </td>
                     ))}
@@ -1763,9 +1794,9 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                 {!readOnly && <td />}
                 {visibleTableColumns.map((col) => {
                   const agg: ColumnAggregation = activeView.aggregations?.[col.id] ?? 'none';
-                  const computed = computeColumnAggregation(processedRows, col, agg);
+                  const computed = computeColumnAggregation(processedRows, col, agg, db.columns);
                   const allowedAggs: ColumnAggregation[] =
-                    col.type === 'number'
+                    col.type === 'number' || col.type === 'formula'
                       ? ['none', 'count', 'sum', 'avg', 'min', 'max']
                       : col.type === 'checkbox'
                       ? ['none', 'count', 'percentChecked']
@@ -1895,8 +1926,12 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
             <>
               <div className="fixed inset-0 z-40" onClick={() => setColMenuState(null)} />
               <div
-                style={getAnchoredFixedRect(colMenuState.anchor, 256)}
-                className="z-50 max-h-[75vh] overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-2 text-xs notion-popover"
+                style={getAnchoredFixedRect(
+                  colMenuState.anchor,
+                  colBeingEdited.type === 'formula' ? 276 : 240,
+                  colBeingEdited.type === 'formula' ? 420 : 280
+                )}
+                className="z-50 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-2 text-xs notion-popover"
               >
                 <label className="block text-[11px] font-medium text-[var(--muted-foreground)]">
                   Property name
@@ -1951,7 +1986,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                   </button>
                 </div>
 
-                {colBeingEdited.type === 'number' && (
+                {(colBeingEdited.type === 'number' || colBeingEdited.type === 'formula') && (
                   <div className="mt-2 border-t border-[var(--border)] pt-1.5">
                     <div className="mb-1 text-[11px] font-medium text-[var(--muted-foreground)]">
                       Number format
@@ -1963,7 +1998,6 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                           type="button"
                           onClick={() => {
                             updateDatabaseColumn(db.id, colBeingEdited.id, { format: fmt });
-                            setColMenuState(null);
                           }}
                           className={`rounded px-1.5 py-1 text-[11px] capitalize ${
                             (colBeingEdited.format ?? 'number') === fmt
@@ -1977,6 +2011,71 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                     </div>
                   </div>
                 )}
+
+                {colBeingEdited.type === 'formula' && (() => {
+                  const sampleRow = processedRows[0] ?? rawRows[0];
+                  const sampleEval = sampleRow
+                    ? evaluateFormulaColumn(sampleRow, colBeingEdited, db.columns)
+                    : null;
+                  const refCols = db.columns.filter((c) => c.id !== colBeingEdited.id);
+                  return (
+                    <div className="mt-2 border-t border-[var(--border)] pt-1.5 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                          Formula expression
+                        </span>
+                        <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                          if, round, concat...
+                        </span>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={colBeingEdited.formula ?? ''}
+                        onChange={(e) =>
+                          updateDatabaseColumn(db.id, colBeingEdited.id, {
+                            formula: e.target.value,
+                          })
+                        }
+                        placeholder='e.g. prop("Effort") * 2'
+                        className="w-full resize-none rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 font-mono text-[11.5px] leading-snug text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {refCols.slice(0, 6).map((rc) => (
+                          <button
+                            key={rc.id}
+                            type="button"
+                            onClick={() =>
+                              updateDatabaseColumn(db.id, colBeingEdited.id, {
+                                formula: `${colBeingEdited.formula ?? ''}${
+                                  colBeingEdited.formula && !/[\s(+,*/-]$/.test(colBeingEdited.formula)
+                                    ? ' '
+                                    : ''
+                                }prop("${rc.name}")`,
+                              })
+                            }
+                            className="rounded border border-[var(--border)] bg-[var(--sidebar-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                          >
+                            {rc.name}
+                          </button>
+                        ))}
+                      </div>
+                      {sampleEval && (
+                        <div className="rounded bg-[var(--sidebar-bg)] px-2 py-1 text-[11px]">
+                          {sampleEval.error ? (
+                            <span className="text-[#D44C47]">Error: {sampleEval.error}</span>
+                          ) : (
+                            <span className="text-[var(--muted-foreground)]">
+                              Preview:{' '}
+                              <strong className="font-mono font-medium text-[var(--foreground)]">
+                                {formatPropertyValue(sampleEval.value, colBeingEdited) || '—'}
+                              </strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {(colBeingEdited.type === 'select' ||
                   colBeingEdited.type === 'multiSelect' ||
@@ -2249,8 +2348,12 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                           .map((propId) => {
                             const col = db.columns.find((c) => c.id === propId);
                             if (!col) return null;
-                            const val = getRowCellValue(row, col);
-                            if (val === null || val === '' || (Array.isArray(val) && val.length === 0)) {
+                            const formulaEval =
+                              col.type === 'formula'
+                                ? evaluateFormulaColumn(row, col, db.columns)
+                                : null;
+                            const val = formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns);
+                            if (!formulaEval?.error && (val === null || val === '' || (Array.isArray(val) && val.length === 0))) {
                               return null;
                             }
                             return (
@@ -2261,6 +2364,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                                 <PropertyCell
                                   column={col}
                                   value={val}
+                                  formulaError={formulaEval?.error}
                                   compact
                                   readOnly={readOnly}
                                   onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
@@ -2471,7 +2575,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                       .map((propId) => {
                         const col = db.columns.find((c) => c.id === propId);
                         if (!col) return null;
-                        return renderPropertyPillValue(row, col);
+                        return renderPropertyPillValue(row, col, db.columns);
                       })}
                   </div>
                 </div>
@@ -2531,8 +2635,12 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                         .map((propId) => {
                           const col = db.columns.find((c) => c.id === propId);
                           if (!col) return null;
-                          const val = getRowCellValue(row, col);
-                          if (val === null || val === '' || (Array.isArray(val) && val.length === 0)) {
+                          const formulaEval =
+                            col.type === 'formula'
+                              ? evaluateFormulaColumn(row, col, db.columns)
+                              : null;
+                          const val = formulaEval ? formulaEval.value : getRowCellValue(row, col, db.columns);
+                          if (!formulaEval?.error && (val === null || val === '' || (Array.isArray(val) && val.length === 0))) {
                             return null;
                           }
                           return (
@@ -2540,6 +2648,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                               key={col.id}
                               column={col}
                               value={val}
+                              formulaError={formulaEval?.error}
                               compact
                               readOnly={readOnly}
                               onChange={(next) => updateDatabaseRowValue(row.id, col.id, next)}
@@ -2758,7 +2867,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                             .slice(0, 2)
                             .map((propId) => {
                               const col = db.columns.find((c) => c.id === propId);
-                              return col ? renderPropertyPillValue(item, col) : null;
+                              return col ? renderPropertyPillValue(item, col, db.columns) : null;
                             })
                             .filter(Boolean);
                           return (

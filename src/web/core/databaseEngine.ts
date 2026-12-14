@@ -11,7 +11,13 @@ import type {
   PropertyValue,
 } from '../types';
 
-export function getRowCellValue(row: PageRecord, column: DatabaseColumn): PropertyValue {
+import { evaluateFormulaColumn } from './formulaEngine';
+
+export function getRowCellValue(
+  row: PageRecord,
+  column: DatabaseColumn,
+  allColumns?: DatabaseColumn[]
+): PropertyValue {
   if (column.type === 'title') {
     return row.title;
   }
@@ -20,6 +26,9 @@ export function getRowCellValue(row: PageRecord, column: DatabaseColumn): Proper
   }
   if (column.type === 'lastEditedTime') {
     return row.updatedAt;
+  }
+  if (column.type === 'formula') {
+    return evaluateFormulaColumn(row, column, allColumns ?? [column]).value;
   }
   const val = row.dbValues[column.id];
   return val === undefined ? null : val;
@@ -57,6 +66,8 @@ export function getAllowedOperatorsForType(type: PropertyType): FilterOperator[]
       return ['is', 'isNot', 'contains', 'notContains', 'isEmpty', 'isNotEmpty'];
     case 'multiSelect':
       return ['is', 'isNot', 'contains', 'notContains', 'isEmpty', 'isNotEmpty'];
+    case 'formula':
+      return ['contains', 'notContains', 'is', 'isNot', 'gt', 'lt', 'isEmpty', 'isNotEmpty'];
     default:
       return ['contains', 'notContains', 'is', 'isNot', 'isEmpty', 'isNotEmpty'];
   }
@@ -79,10 +90,11 @@ function isEmptyValue(val: PropertyValue): boolean {
 export function matchesFilter(
   row: PageRecord,
   column: DatabaseColumn | undefined,
-  filter: DatabaseFilter
+  filter: DatabaseFilter,
+  allColumns?: DatabaseColumn[]
 ): boolean {
   if (!column) return true;
-  const val = getRowCellValue(row, column);
+  const val = getRowCellValue(row, column, allColumns);
   const needle = filter.value.trim().toLowerCase();
 
   switch (filter.operator) {
@@ -174,14 +186,14 @@ export function applyFilters(
 
   return rows.filter((row) => {
     for (const f of filters) {
-      if (!matchesFilter(row, colMap.get(f.columnId), f)) {
+      if (!matchesFilter(row, colMap.get(f.columnId), f, columns)) {
         return false;
       }
     }
     if (query) {
       if (row.title.toLowerCase().includes(query)) return true;
       for (const col of columns) {
-        if (normalizeString(getRowCellValue(row, col)).toLowerCase().includes(query)) {
+        if (normalizeString(getRowCellValue(row, col, columns)).toLowerCase().includes(query)) {
           return true;
         }
       }
@@ -198,7 +210,12 @@ function compareValues(a: PropertyValue, b: PropertyValue, col: DatabaseColumn):
   if (aEmpty) return 1;
   if (bEmpty) return -1;
 
-  if (col.type === 'number' || col.type === 'createdTime' || col.type === 'lastEditedTime') {
+  if (
+    col.type === 'number' ||
+    col.type === 'createdTime' ||
+    col.type === 'lastEditedTime' ||
+    (col.type === 'formula' && typeof a === 'number' && typeof b === 'number')
+  ) {
     const na = typeof a === 'number' ? a : Number(a);
     const nb = typeof b === 'number' ? b : Number(b);
     if (Number.isNaN(na) && Number.isNaN(nb)) return 0;
@@ -238,8 +255,8 @@ export function applySorts(
       const col = colMap.get(s.columnId);
       if (!col) continue;
       const cmp = compareValues(
-        getRowCellValue(rowA, col),
-        getRowCellValue(rowB, col),
+        getRowCellValue(rowA, col, columns),
+        getRowCellValue(rowB, col, columns),
         col
       );
       if (cmp !== 0) {
@@ -282,6 +299,12 @@ export function formatPropertyValue(val: PropertyValue, column: DatabaseColumn):
   if (column.type === 'number') {
     const num = typeof val === 'number' ? val : Number(val);
     return Number.isNaN(num) ? '' : formatNumberForColumn(num, column);
+  }
+  if (column.type === 'formula') {
+    if (typeof val === 'boolean') return val ? '✓' : '—';
+    if (typeof val === 'number') return formatNumberForColumn(val, column);
+    if (Array.isArray(val)) return val.join(', ');
+    return String(val);
   }
   if (Array.isArray(val)) return val.join(', ');
   return String(val);
@@ -359,12 +382,13 @@ export function groupRowsByColumn(
 export function computeColumnAggregation(
   rows: PageRecord[],
   column: DatabaseColumn,
-  aggregation: ColumnAggregation
+  aggregation: ColumnAggregation,
+  allColumns?: DatabaseColumn[]
 ): string {
   if (aggregation === 'none') return '';
   if (aggregation === 'count') return `${rows.length}`;
 
-  const values = rows.map((r) => getRowCellValue(r, column));
+  const values = rows.map((r) => getRowCellValue(r, column, allColumns));
 
   if (aggregation === 'empty') {
     return `${values.filter((v) => isEmptyValue(v)).length}`;
@@ -421,7 +445,7 @@ export function exportDatabaseRowsToCsv(
   for (const row of rows) {
     const line = cols
       .map((col) => {
-        const val = getRowCellValue(row, col);
+        const val = getRowCellValue(row, col, db.columns);
         if (val === null || val === undefined) return '';
         if (col.type === 'checkbox') return val === true ? 'true' : 'false';
         if (col.type === 'createdTime' || col.type === 'lastEditedTime') {

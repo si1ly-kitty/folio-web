@@ -115,7 +115,12 @@ interface SlashCommandItem {
   description: string;
   keywords: string[];
   icon: React.ReactNode;
-  run: (editor: Editor, triggerImageUpload: () => void, createDb: () => void) => void;
+  run: (
+    editor: Editor,
+    triggerImageUpload: () => void,
+    createDb: () => void,
+    createSubPage: () => void
+  ) => void;
 }
 
 interface HoveredBlockInfo {
@@ -146,6 +151,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
   const {
     createInlineDatabase,
     createPage,
+    selectPage,
     getAllActivePages,
     registerFlushHook,
     showToast,
@@ -230,6 +236,15 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         keywords: ['paragraph', 'p', 'plain', 'text'],
         icon: <Type className="h-4 w-4" />,
         run: (ed) => ed.chain().focus().setParagraph().run(),
+      },
+      {
+        id: 'subpage',
+        category: 'Basic blocks',
+        label: 'Sub-page',
+        description: 'Create a nested page linked inside this document',
+        keywords: ['page', 'subpage', 'nested', 'child', 'doc'],
+        icon: <FileText className="h-4 w-4" />,
+        run: (_ed, _upload, _createDb, createSubPage) => createSubPage(),
       },
       {
         id: 'h1',
@@ -589,9 +604,26 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         if ((event.metaKey || event.ctrlKey) && event.target instanceof HTMLElement) {
           const anchor = event.target.closest('a.notion-link');
           if (anchor instanceof HTMLAnchorElement && anchor.href) {
-            event.preventDefault();
-            window.open(anchor.href, '_blank', 'noopener,noreferrer');
-            return true;
+            try {
+              const parsed = new URL(anchor.href, window.location.origin);
+              if (
+                parsed.protocol === 'http:' ||
+                parsed.protocol === 'https:' ||
+                parsed.protocol === 'mailto:'
+              ) {
+                event.preventDefault();
+                const link = document.createElement('a');
+                link.href = parsed.href;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                return true;
+              }
+            } catch {
+              // ignore invalid URLs
+            }
           }
         }
         return false;
@@ -1099,10 +1131,35 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
           })
           .run();
       };
+      const createSubPage = () => {
+        const newId = createPage({
+          parentId: latestPageIdRef.current,
+          kind: 'page',
+          title: 'Untitled',
+          selectAfter: false,
+        });
+        editor
+          .chain()
+          .focus()
+          .insertContent([
+            { type: 'wikilink', attrs: { pageId: newId, title: 'Untitled', icon: '📄' } },
+            { type: 'text', text: ' ' },
+          ])
+          .run();
+        if (flushTimerRef.current !== null) {
+          window.clearTimeout(flushTimerRef.current);
+          flushTimerRef.current = null;
+        }
+        const nextDoc = editor.getJSON() as RichDocNode;
+        lastEmittedDocRef.current = nextDoc;
+        dirtyRef.current = false;
+        onChangeRef.current(nextDoc);
+        selectPage(newId);
+      };
 
-      item.run(editor, triggerUpload, createDb);
+      item.run(editor, triggerUpload, createDb, createSubPage);
     },
-    [editor, slashState.from, slashState.to, createInlineDatabase]
+    [editor, slashState.from, slashState.to, createInlineDatabase, createPage, selectPage]
   );
 
   const insertWikilink = useCallback(

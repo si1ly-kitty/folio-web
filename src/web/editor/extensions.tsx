@@ -540,12 +540,15 @@ const WikilinkNodeView: React.FC<NodeViewProps> = ({ node }) => {
   const fallbackTitle = (node.attrs.title as string) || 'Untitled';
   const fallbackIcon = (node.attrs.icon as string) || '';
 
-  const byId = pageId ? workspace.pages[pageId] : undefined;
-  const linked =
-    (byId && byId.trashedAt === null ? byId : undefined) ||
-    Object.values(workspace.pages).find(
-      (p) => p.trashedAt === null && p.title.toLowerCase() === fallbackTitle.toLowerCase()
-    );
+  const linked = useMemo(() => {
+    const byId = pageId ? workspace.pages[pageId] : undefined;
+    if (byId && byId.trashedAt === null) return byId;
+    const needle = fallbackTitle.toLowerCase();
+    for (const p of Object.values(workspace.pages)) {
+      if (p.trashedAt === null && p.title.toLowerCase() === needle) return p;
+    }
+    return undefined;
+  }, [workspace.pages, pageId, fallbackTitle]);
 
   const label = linked?.title || fallbackTitle;
   const icon = linked?.icon || fallbackIcon;

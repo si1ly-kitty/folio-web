@@ -84,27 +84,29 @@
   color-scheme: dark;
 }
 
-/* Native <dialog> top-layer modal containment */
-dialog:modal {
-  overscroll-behavior: contain;
-  margin: auto;
-  border: none;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  max-width: calc(100vw - 2rem);
-  max-height: calc(100dvh - 2rem);
-  overflow: visible;
-}
+/* Native <dialog> top-layer modal containment (layered so Tailwind utilities apply cleanly) */
+@layer base {
+  dialog:modal {
+    overscroll-behavior: contain;
+    margin: auto;
+    border: none;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 2rem);
+    overflow: visible;
+  }
 
-dialog::backdrop {
-  overflow: hidden;
-  overscroll-behavior: contain;
-  background: rgba(15, 15, 15, 0.38);
-}
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgba(15, 15, 15, 0.38);
+  }
 
-.dark dialog::backdrop {
-  background: rgba(0, 0, 0, 0.62);
+  .dark dialog::backdrop {
+    background: rgba(0, 0, 0, 0.62);
+  }
 }
 
 * {
@@ -367,6 +369,11 @@ select:focus-visible {
   text-decoration: line-through;
   color: var(--muted-foreground);
   opacity: 0.72;
+}
+
+.notion-prosemirror ul[data-type="taskList"] li[data-checked="true"] code {
+  color: inherit;
+  opacity: 0.85;
 }
 
 /* Multi-Column Block Layout */

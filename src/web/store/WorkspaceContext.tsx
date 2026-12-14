@@ -11,7 +11,7 @@ import type {
   ThemeMode,
   WorkspaceData,
 } from '../types';
-import { importMarkdownToPageDraft } from '../core/markdownCodec';
+import { extractWikilinkTargets, importMarkdownToPageDraft } from '../core/markdownCodec';
 import { createSeedWorkspace } from '../core/seedWorkspace';
 import {
   isQtDesktopEnvironment,
@@ -1002,11 +1002,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           };
         }
 
-        // Keep [[wikilink]] titles synchronized when a page is renamed
+        // Keep [[wikilink]] titles synchronized when a page is renamed (WeakMap-cached pre-check)
         if (patch.title !== undefined && patch.title !== existing.title) {
           const nextTitle = patch.title || 'Untitled';
           for (const [id, candidate] of Object.entries(nextPages)) {
             if (id === pageId) continue;
+            const links = extractWikilinkTargets(candidate.content);
+            if (!links.some((l) => l.pageId === pageId)) continue;
             const updatedDoc = updateWikilinkTitlesInDoc(candidate.content, pageId, nextTitle);
             if (updatedDoc !== candidate.content) {
               nextPages[id] = { ...candidate, content: updatedDoc };
@@ -1521,7 +1523,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         id: colId,
         name: name.trim() || 'Property',
         type,
-        width: type === 'checkbox' ? 90 : type === 'number' ? 110 : type === 'createdTime' || type === 'lastEditedTime' ? 160 : 145,
+        width:
+          type === 'checkbox'
+            ? 90
+            : type === 'number'
+              ? 110
+              : type === 'formula'
+                ? 150
+                : type === 'createdTime' || type === 'lastEditedTime'
+                  ? 160
+                  : 145,
+        formula: type === 'formula' ? '' : undefined,
         options:
           type === 'select' || type === 'multiSelect' || type === 'status'
             ? [

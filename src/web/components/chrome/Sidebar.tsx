@@ -10,7 +10,9 @@ import {
   FilePlus2,
   FileText,
   FolderSync,
+  Keyboard,
   LayoutTemplate,
+  ListFilter,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -18,6 +20,7 @@ import {
   Star,
   Table2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { buildSidebarTree, getBreadcrumbChain, type SidebarTreeNode } from '../../core/workspaceGraph';
 import { useWorkspace } from '../../store/WorkspaceContext';
@@ -26,6 +29,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 const EXPANDED_LS_KEY = 'folio_sidebar_expanded_v1';
 const WIDTH_LS_KEY = 'folio_sidebar_width_v1';
+const SECTIONS_LS_KEY = 'folio_sidebar_sections_v1';
 
 interface SidebarProps {
   open: boolean;
@@ -37,6 +41,7 @@ interface SidebarProps {
   onOpenTemplates: () => void;
   onOpenTrash: () => void;
   onOpenLocalSync: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = memo(({
@@ -49,6 +54,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onOpenTemplates,
   onOpenTrash,
   onOpenLocalSync,
+  onOpenShortcuts,
 }) => {
   const {
     workspace,
@@ -84,6 +90,23 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     }
     return 256;
   });
+  const [sectionOpen, setSectionOpen] = useState<{ favorites: boolean; private: boolean }>(() => {
+    try {
+      const raw = localStorage.getItem(SECTIONS_LS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{ favorites: boolean; private: boolean }>;
+        return {
+          favorites: parsed.favorites !== false,
+          private: parsed.private !== false,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { favorites: true, private: true };
+  });
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [treeFilter, setTreeFilter] = useState('');
   const [editingWsName, setEditingWsName] = useState(false);
   const [wsNameDraft, setWsNameDraft] = useState(workspace.workspaceName);
   const [menuState, setMenuState] = useState<{
@@ -99,6 +122,14 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   } | null>(null);
   const resizingRef = useRef(false);
   const menuPageId = menuState?.pageId ?? null;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SECTIONS_LS_KEY, JSON.stringify(sectionOpen));
+    } catch {
+      // ignore
+    }
+  }, [sectionOpen]);
 
   const openItemMenu = (pageId: string, anchor: HTMLElement) => {
     if (menuState?.pageId === pageId) {
@@ -197,6 +228,23 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
 
   const tree = useMemo(() => buildSidebarTree(workspace.pages), [workspace.pages]);
 
+  const filteredTree = useMemo(() => {
+    const q = treeFilter.trim().toLowerCase();
+    if (!q) return tree;
+    const filterNodes = (nodes: SidebarTreeNode[]): SidebarTreeNode[] => {
+      const out: SidebarTreeNode[] = [];
+      for (const n of nodes) {
+        const filteredChildren = filterNodes(n.children);
+        const matches = (n.page.title || 'Untitled').toLowerCase().includes(q);
+        if (matches || filteredChildren.length > 0) {
+          out.push({ page: n.page, children: filteredChildren });
+        }
+      }
+      return out;
+    };
+    return filterNodes(tree);
+  }, [tree, treeFilter]);
+
   const favoritePages = useMemo(
     () =>
       Object.values(workspace.pages)
@@ -232,7 +280,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     return nodes.map((node) => {
       const { page, children } = node;
       const isActive = workspace.activePageId === page.id;
-      const isExpanded = Boolean(expandedIds[page.id]);
+      const isExpanded = Boolean(treeFilter.trim()) || Boolean(expandedIds[page.id]);
       const hasChildren = children.length > 0;
       const isMenuOpen = menuPageId === page.id;
       const isDraggingSelf = draggedPageId === page.id;
@@ -534,10 +582,20 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         {/* Favorites Section */}
         {favoritePages.length > 0 && (
           <div>
-            <div className="mb-1 px-2 text-[11px] font-semibold tracking-wide text-[var(--muted-foreground)]/80">
-              Favorites
-            </div>
-            <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => setSectionOpen((s) => ({ ...s, favorites: !s.favorites }))}
+              className="mb-1 flex w-full items-center gap-1 rounded px-2 py-0.5 text-left text-[11px] font-semibold tracking-wide text-[var(--muted-foreground)]/80 hover:bg-[var(--surface-hover)]/70 hover:text-[var(--foreground)]"
+            >
+              <ChevronRight
+                className={`h-3 w-3 transition-transform duration-150 ${
+                  sectionOpen.favorites ? 'rotate-90' : ''
+                }`}
+              />
+              <span>Favorites</span>
+            </button>
+            {sectionOpen.favorites && (
+              <div className="space-y-0.5">
               {favoritePages.map((page) => {
                 const isActive = workspace.activePageId === page.id;
                 const isMenuOpen = menuPageId === page.id;
@@ -603,34 +661,100 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
           </div>
         )}
 
         {/* Private Hierarchical Page Tree */}
         <div>
           <div className="group/sec mb-1 flex items-center justify-between px-2">
-            <span className="text-[11px] font-semibold tracking-wide text-[var(--muted-foreground)]/80">
-              Private
-            </span>
             <button
               type="button"
-              aria-label="Add root page"
-              onClick={() => createPage({ kind: 'page', title: '' })}
-              className="notion-hover-reveal flex h-5 w-5 items-center justify-center rounded text-[var(--muted-foreground)] opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              onClick={() => setSectionOpen((s) => ({ ...s, private: !s.private }))}
+              className="flex items-center gap-1 rounded py-0.5 text-[11px] font-semibold tracking-wide text-[var(--muted-foreground)]/80 hover:text-[var(--foreground)]"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <ChevronRight
+                className={`h-3 w-3 transition-transform duration-150 ${
+                  sectionOpen.private ? 'rotate-90' : ''
+                }`}
+              />
+              <span>Private</span>
             </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                aria-label="Filter pages in sidebar"
+                title="Filter pages"
+                onClick={() => {
+                  setFilterOpen((v) => {
+                    if (v) setTreeFilter('');
+                    return !v;
+                  });
+                  setSectionOpen((s) => ({ ...s, private: true }));
+                }}
+                className={`flex h-5 w-5 items-center justify-center rounded transition-opacity ${
+                  filterOpen || treeFilter
+                    ? 'bg-[var(--surface-hover)] text-[var(--foreground)] opacity-100'
+                    : 'notion-hover-reveal text-[var(--muted-foreground)] opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <ListFilter className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Add root page"
+                onClick={() => createPage({ kind: 'page', title: '' })}
+                className="notion-hover-reveal flex h-5 w-5 items-center justify-center rounded text-[var(--muted-foreground)] opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="space-y-0.5">
-            {tree.length > 0 ? (
-              renderTreeNodes(tree, 0)
-            ) : (
-              <div className="px-2 py-2 text-xs text-[var(--muted-foreground)]">
-                No pages yet. Click New page above.
-              </div>
-            )}
-          </div>
+
+          {filterOpen && sectionOpen.private && (
+            <div className="mb-1.5 flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1">
+              <Search className="h-3 w-3 shrink-0 text-[var(--muted-foreground)]" />
+              <input
+                type="text"
+                autoFocus
+                value={treeFilter}
+                onChange={(e) => setTreeFilter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setTreeFilter('');
+                    setFilterOpen(false);
+                  }
+                }}
+                placeholder="Filter pages..."
+                className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/60 focus:outline-none"
+              />
+              {treeFilter && (
+                <button
+                  type="button"
+                  aria-label="Clear sidebar filter"
+                  onClick={() => setTreeFilter('')}
+                  className="rounded p-0.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {sectionOpen.private && (
+            <div className="space-y-0.5">
+              {filteredTree.length > 0 ? (
+                renderTreeNodes(filteredTree, 0)
+              ) : (
+                <div className="px-2 py-2 text-xs text-[var(--muted-foreground)]">
+                  {treeFilter.trim()
+                    ? `No pages match "${treeFilter.trim()}".`
+                    : 'No pages yet. Click New page above.'}
+                </div>
+              )}
+            </div>
+          )}
           {draggedPageId && (
             <div
               onDragOver={(e) => {
@@ -696,6 +820,22 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           <FolderSync className="h-3.5 w-3.5" />
           <span>Local Sync &amp; Backup</span>
         </button>
+
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            className="flex h-[30px] w-full items-center justify-between rounded-md px-2 text-[13px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <Keyboard className="h-3.5 w-3.5" />
+              <span>Shortcuts</span>
+            </span>
+            <kbd className="rounded border border-[var(--border)] bg-[var(--background)] px-1 py-[1px] font-mono text-[10px] text-[var(--muted-foreground)]">
+              Ctrl+/
+            </kbd>
+          </button>
+        )}
 
         <button
           type="button"

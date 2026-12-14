@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CheckSquare,
@@ -19,6 +19,7 @@ import {
   MoreHorizontal,
   Phone,
   Plus,
+  Sigma,
   Tag,
   Trash2,
   Type,
@@ -27,13 +28,19 @@ import {
 import type { PageRecord, PropertyType } from '../../types';
 import { COVER_PRESETS } from '../../core/palette';
 import { applyFilters, applySorts, getRowCellValue } from '../../core/databaseEngine';
+import { evaluateFormulaColumn } from '../../core/formulaEngine';
 import { saveAssetBlob } from '../../core/storage';
 import { useWorkspace } from '../../store/WorkspaceContext';
+import { EditorBridgeProvider } from '../../editor/EditorBridgeContext';
 import { NotionEditor } from '../../editor/NotionEditor';
 import { PageOptionsPopover } from '../chrome/PageOptionsPopover';
 import { AssetImage } from '../common/AssetImage';
 import { EmojiPicker, PageIcon } from '../common/EmojiPicker';
 import { PropertyCell } from './PropertyCell';
+
+const DatabaseSurface = lazy(() =>
+  import('./DatabaseSurface').then((m) => ({ default: m.DatabaseSurface }))
+);
 
 const PEEK_PROP_TYPES: Array<{ type: PropertyType; label: string; icon: React.ReactNode }> = [
   { type: 'text', label: 'Text', icon: <Type className="h-3.5 w-3.5" /> },
@@ -46,6 +53,7 @@ const PEEK_PROP_TYPES: Array<{ type: PropertyType; label: string; icon: React.Re
   { type: 'url', label: 'URL', icon: <Link2 className="h-3.5 w-3.5" /> },
   { type: 'email', label: 'Email', icon: <Mail className="h-3.5 w-3.5" /> },
   { type: 'phone', label: 'Phone', icon: <Phone className="h-3.5 w-3.5" /> },
+  { type: 'formula', label: 'Formula', icon: <Sigma className="h-3.5 w-3.5" /> },
   { type: 'createdTime', label: 'Created time', icon: <Clock className="h-3.5 w-3.5" /> },
   { type: 'lastEditedTime', label: 'Last edited', icon: <Clock className="h-3.5 w-3.5" /> },
 ];
@@ -81,6 +89,7 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
   const [newPropName, setNewPropName] = useState('');
   const [newPropType, setNewPropType] = useState<PropertyType>('text');
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setEmojiOpen(false);
@@ -117,6 +126,20 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
     const filtered = applyFilters(activeRows, peekDb.columns, view.filters);
     return applySorts(filtered, peekDb.columns, view.sorts).map((r) => r.id);
   }, [peekDb, workspace.pages]);
+
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      el.style.height = 'auto';
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [peekPage?.id, peekPage?.title, peekMode]);
 
   if (!sidePeekPageId) return null;
   const page = peekPage;
@@ -396,12 +419,13 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
               )}
 
               <textarea
-                rows={2}
+                ref={titleRef}
+                rows={1}
                 value={page.title}
                 disabled={page.locked}
                 onChange={(e) => updatePage(page.id, { title: e.target.value.replace(/\n/g, '') })}
                 placeholder="Untitled"
-                className="w-full resize-none bg-transparent text-[26px] font-bold leading-snug tracking-tight text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/40 focus:outline-none"
+                className="w-full resize-none overflow-hidden bg-transparent text-[26px] font-bold leading-snug tracking-tight text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/40 focus:outline-none"
               />
             </div>
 
@@ -410,26 +434,34 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
               <div className="mb-6 space-y-1 border-b border-[var(--border)] pb-5">
                 {db.columns
                   .filter((c) => c.type !== 'title')
-                  .map((col) => (
-                    <div key={col.id} className="flex items-center gap-3 py-1">
-                      <div className="w-36 shrink-0 truncate text-[13px] text-[var(--muted-foreground)]">
-                        {col.name}
+                  .map((col) => {
+                    const formulaResult =
+                      col.type === 'formula' ? evaluateFormulaColumn(page, col, db.columns) : null;
+                    const cellValue = formulaResult
+                      ? formulaResult.value
+                      : getRowCellValue(page, col, db.columns);
+                    return (
+                      <div key={col.id} className="flex items-center gap-3 py-1">
+                        <div className="w-36 shrink-0 truncate text-[13px] text-[var(--muted-foreground)]">
+                          {col.name}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <PropertyCell
+                            column={col}
+                            value={cellValue}
+                            formulaError={formulaResult?.error}
+                            readOnly={page.locked}
+                            onChange={(next) => updateDatabaseRowValue(page.id, col.id, next)}
+                            onAddOption={(opt) =>
+                              updateDatabaseColumn(db.id, col.id, {
+                                options: [...(col.options ?? []), opt],
+                              })
+                            }
+                          />
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <PropertyCell
-                          column={col}
-                          value={getRowCellValue(page, col)}
-                          readOnly={page.locked}
-                          onChange={(next) => updateDatabaseRowValue(page.id, col.id, next)}
-                          onAddOption={(opt) =>
-                            updateDatabaseColumn(db.id, col.id, {
-                              options: [...(col.options ?? []), opt],
-                            })
-                          }
-                        />
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                 {!page.locked && (
                   <div className="pt-2">
@@ -507,17 +539,29 @@ export const SidePeekDrawer: React.FC<SidePeekDrawerProps> = ({
 
             {/* Rich-Text Body */}
             <div>
-              <NotionEditor
-                key={`${page.id}-${workspaceResetEpoch}`}
-                pageId={page.id}
-                content={page.content}
-                readOnly={page.locked}
-                fontStyle={page.fontStyle}
-                smallText={page.smallText}
-                findTrigger={findTrigger}
-                findReplaceTrigger={findReplaceTrigger}
-                onChange={(nextDoc) => updatePage(page.id, { content: nextDoc })}
-              />
+              <EditorBridgeProvider
+                renderInlineDatabase={(dbId) => (
+                  <Suspense
+                    fallback={
+                      <div className="my-4 h-24 rounded-lg border border-[var(--border)] bg-[var(--surface-hover)]/30" />
+                    }
+                  >
+                    <DatabaseSurface databaseId={dbId} inline />
+                  </Suspense>
+                )}
+              >
+                <NotionEditor
+                  key={`${page.id}-${workspaceResetEpoch}`}
+                  pageId={page.id}
+                  content={page.content}
+                  readOnly={page.locked}
+                  fontStyle={page.fontStyle}
+                  smallText={page.smallText}
+                  findTrigger={findTrigger}
+                  findReplaceTrigger={findReplaceTrigger}
+                  onChange={(nextDoc) => updatePage(page.id, { content: nextDoc })}
+                />
+              </EditorBridgeProvider>
             </div>
           </div>
         </div>

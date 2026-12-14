@@ -198,9 +198,18 @@ function renderBlockNodes(nodes?: RichDocNode[], indent = ''): string {
         const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt : 'Image';
         const src = typeof node.attrs?.src === 'string' ? node.attrs.src : '';
         const caption = typeof node.attrs?.caption === 'string' ? node.attrs.caption : '';
-        const width = typeof node.attrs?.width === 'number' ? node.attrs.width : 100;
+        const rawWidth = node.attrs?.width;
         const metaObj: Record<string, unknown> = {};
-        if (width && width !== 100) metaObj.width = width;
+        if (typeof rawWidth === 'number' && rawWidth > 0 && rawWidth !== 100) {
+          metaObj.width = rawWidth;
+        } else if (
+          typeof rawWidth === 'string' &&
+          rawWidth.trim() !== '' &&
+          rawWidth.trim() !== '100%' &&
+          rawWidth.trim() !== '100'
+        ) {
+          metaObj.width = rawWidth.trim();
+        }
         if (caption) metaObj.caption = caption;
         const meta = Object.keys(metaObj).length > 0 ? `${indent}<!-- image: ${JSON.stringify(metaObj)} -->\n` : '';
         const escapedAlt = alt.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
@@ -500,7 +509,7 @@ function parseListBlock(lines: string[], startIndex: number): { node: RichDocNod
 function parseMarkdownBlockLines(lines: string[]): RichDocNode[] {
   const content: RichDocNode[] = [];
   let i = 0;
-  let pendingImageMeta: { width?: number; caption?: string } | null = null;
+  let pendingImageMeta: { width?: number | string; caption?: string } | null = null;
   let pendingCalloutColor: NotionColor | null = null;
   let pendingBookmarkMeta: { url?: string; title?: string; description?: string } | null = null;
   let pendingTableNoHeader = false;
@@ -598,7 +607,10 @@ function parseMarkdownBlockLines(lines: string[]): RichDocNode[] {
     const imgCommentMatch = /^<!--\s*image:\s*(\{.*\})\s*-->$/.exec(trimmed);
     if (imgCommentMatch) {
       try {
-        pendingImageMeta = JSON.parse(imgCommentMatch[1]) as { width?: number; caption?: string };
+        pendingImageMeta = JSON.parse(imgCommentMatch[1]) as {
+          width?: number | string;
+          caption?: string;
+        };
       } catch {
         pendingImageMeta = null;
       }
@@ -711,7 +723,14 @@ function parseMarkdownBlockLines(lines: string[]): RichDocNode[] {
     if (imgMatch && (isSafeHref(imgMatch[2]) || imgMatch[2].startsWith('folio-asset://') || imgMatch[2].startsWith('data:image/'))) {
       const alt = imgMatch[1].replace(/\\\[/g, '[').replace(/\\\]/g, ']') || 'Image';
       const attrs: Record<string, unknown> = { src: imgMatch[2].trim(), alt };
-      if (pendingImageMeta?.width) attrs.width = pendingImageMeta.width;
+      if (pendingImageMeta?.width !== undefined) {
+        const w = pendingImageMeta.width;
+        if (typeof w === 'number' && Number.isFinite(w) && w > 0) {
+          attrs.width = w;
+        } else if (typeof w === 'string' && /^\d{1,3}%$/.test(w.trim())) {
+          attrs.width = w.trim();
+        }
+      }
       if (pendingImageMeta?.caption) attrs.caption = pendingImageMeta.caption;
       pendingImageMeta = null;
       content.push({
@@ -843,29 +862,89 @@ export function importMarkdownToPageDraft(
   let smallText = false;
   let fullWidth = false;
   let cover: CoverConfig | null = null;
+  const pageProperties: PagePropertyDef[] = [];
   let body = rawMarkdown.replace(/\r\n/g, '\n');
+
+  const RESERVED_FM_KEYS = new Set([
+    'title',
+    'icon',
+    'favorite',
+    'locked',
+    'font',
+    'smalltext',
+    'fullwidth',
+    'cover',
+  ]);
 
   if (body.startsWith('---\n')) {
     const endIdx = body.indexOf('\n---\n', 4);
     if (endIdx !== -1) {
       const fmBlock = body.slice(4, endIdx);
       body = body.slice(endIdx + 5).replace(/^\n+/, '');
+      let propIdx = 1;
       for (const rawLine of fmBlock.split('\n')) {
         const colon = rawLine.indexOf(':');
         if (colon === -1) continue;
-        const key = rawLine.slice(0, colon).trim().toLowerCase();
+        const rawKey = unescapeYamlScalar(rawLine.slice(0, colon).trim());
+        const key = rawKey.toLowerCase();
         const rawVal = rawLine.slice(colon + 1).trim();
         const val = unescapeYamlScalar(rawVal);
         if (key === 'title' && val) title = val;
-        if (key === 'icon' && val) icon = val;
-        if (key === 'favorite') favorite = val === 'true';
-        if (key === 'locked') locked = val === 'true';
-        if (key === 'font' && (val === 'default' || val === 'serif' || val === 'mono')) {
+        else if (key === 'icon' && val) icon = val;
+        else if (key === 'favorite') favorite = val === 'true';
+        else if (key === 'locked') locked = val === 'true';
+        else if (key === 'font' && (val === 'default' || val === 'serif' || val === 'mono')) {
           fontStyle = val;
+        } else if (key === 'smalltext') smallText = val === 'true';
+        else if (key === 'fullwidth') fullWidth = val === 'true';
+        else if (key === 'cover') cover = parseFrontmatterCover(rawVal);
+        else if (rawKey && !RESERVED_FM_KEYS.has(key) && rawVal !== '') {
+          const propId = `imp-prop-${propIdx++}`;
+          if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+            const inner = rawVal.slice(1, -1).trim();
+            const items = inner
+              ? inner
+                  .split(',')
+                  .map((s) => unescapeYamlScalar(s.trim()))
+                  .filter(Boolean)
+              : [];
+            pageProperties.push({
+              id: propId,
+              name: rawKey,
+              type: 'multiSelect',
+              value: items,
+              color: 'blue',
+            });
+          } else if (rawVal === 'true' || rawVal === 'false') {
+            pageProperties.push({
+              id: propId,
+              name: rawKey,
+              type: 'checkbox',
+              value: rawVal === 'true',
+            });
+          } else if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+            pageProperties.push({
+              id: propId,
+              name: rawKey,
+              type: 'date',
+              value: val,
+            });
+          } else if (/^https?:\/\//i.test(val)) {
+            pageProperties.push({
+              id: propId,
+              name: rawKey,
+              type: 'url',
+              value: val,
+            });
+          } else {
+            pageProperties.push({
+              id: propId,
+              name: rawKey,
+              type: 'text',
+              value: val,
+            });
+          }
         }
-        if (key === 'smalltext') smallText = val === 'true';
-        if (key === 'fullwidth') fullWidth = val === 'true';
-        if (key === 'cover') cover = parseFrontmatterCover(rawVal);
       }
     }
   }
@@ -885,6 +964,7 @@ export function importMarkdownToPageDraft(
     smallText,
     fullWidth,
     cover,
+    pageProperties,
     content: { type: 'doc', content },
   };
 }

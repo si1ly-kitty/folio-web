@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, ExternalLink, Mail, Phone, Plus, X } from 'lucide-react';
+import React, { memo, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Check, ExternalLink, Mail, Phone, Plus, X } from 'lucide-react';
 import type { DatabaseColumn, NotionColor, PropertyOption, PropertyValue } from '../../types';
 import { formatNumberForColumn, formatTimestamp } from '../../core/databaseEngine';
 import { NOTION_COLOR_ORDER, NOTION_COLORS } from '../../core/palette';
@@ -7,6 +7,7 @@ import { NOTION_COLOR_ORDER, NOTION_COLORS } from '../../core/palette';
 interface PropertyCellProps {
   column: DatabaseColumn;
   value: PropertyValue;
+  formulaError?: string;
   readOnly?: boolean;
   compact?: boolean;
   wrapText?: boolean;
@@ -38,9 +39,10 @@ function getFixedMenuStyle(anchor: HTMLElement | null, width = 208): React.CSSPr
   };
 }
 
-export const PropertyCell: React.FC<PropertyCellProps> = ({
+export const PropertyCell: React.FC<PropertyCellProps> = memo(({
   column,
   value,
+  formulaError,
   readOnly = false,
   compact = false,
   wrapText = false,
@@ -73,6 +75,56 @@ export const PropertyCell: React.FC<PropertyCellProps> = ({
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [value, wrapText]);
+
+  if (column.type === 'formula') {
+    if (formulaError) {
+      return (
+        <span
+          title={formulaError}
+          className="inline-flex max-w-full items-center gap-1 truncate rounded bg-[#FDEBEC] px-1.5 py-0.5 text-[11px] font-medium text-[#D44C47] dark:bg-[#3A2222]"
+        >
+          <AlertCircle className="h-3 w-3 shrink-0" />
+          <span className="truncate">Error</span>
+        </span>
+      );
+    }
+    if (value === null || value === undefined || value === '') {
+      return (
+        <span className="block truncate font-mono text-[12px] text-[var(--muted-foreground)]/50">
+          —
+        </span>
+      );
+    }
+    if (typeof value === 'boolean') {
+      return (
+        <span
+          className={`inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[11.5px] font-medium ${
+            value
+              ? 'bg-[#EDF3EC] text-[#448361] dark:bg-[#24372B] dark:text-[#529E72]'
+              : 'bg-[var(--surface-hover)] text-[var(--muted-foreground)]'
+          }`}
+        >
+          {value ? '✓ True' : 'False'}
+        </span>
+      );
+    }
+    if (typeof value === 'number') {
+      return (
+        <span
+          className={`block truncate font-mono text-[13px] tabular-nums text-[var(--foreground)] ${
+            compact ? 'text-left' : 'text-right'
+          }`}
+        >
+          {formatNumberForColumn(value, column)}
+        </span>
+      );
+    }
+    return (
+      <span className="block truncate text-[13px] text-[var(--foreground)]">
+        {Array.isArray(value) ? value.join(', ') : String(value)}
+      </span>
+    );
+  }
 
   if (column.type === 'createdTime' || column.type === 'lastEditedTime') {
     const num = typeof value === 'number' ? value : Number(value);
@@ -569,4 +621,6 @@ export const PropertyCell: React.FC<PropertyCellProps> = ({
       className="w-full bg-transparent text-[13px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/50 focus:outline-none"
     />
   );
-};
+});
+
+PropertyCell.displayName = 'PropertyCell';

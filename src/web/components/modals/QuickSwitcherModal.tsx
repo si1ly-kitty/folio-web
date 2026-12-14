@@ -1,5 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CornerDownLeft, FilePlus2, Search, Table2, X } from 'lucide-react';
+import {
+  Copy,
+  CornerDownLeft,
+  Database,
+  Download,
+  FilePlus2,
+  FolderSync,
+  Keyboard,
+  LayoutTemplate,
+  Lock,
+  Maximize2,
+  Moon,
+  PanelLeft,
+  Search,
+  Sun,
+  Table2,
+  Trash2,
+  Type,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { exportPageToMarkdown } from '../../core/markdownCodec';
+import { triggerFileDownload } from '../../core/storage';
 import { searchWorkspace } from '../../core/workspaceGraph';
 import { useWorkspace } from '../../store/WorkspaceContext';
 import { PageIcon } from '../common/EmojiPicker';
@@ -8,6 +30,20 @@ import { ModalDialog } from '../common/ModalDialog';
 interface QuickSwitcherModalProps {
   open: boolean;
   onClose: () => void;
+  onToggleSidebar?: () => void;
+  onOpenTemplates?: () => void;
+  onOpenTrash?: () => void;
+  onOpenLocalSync?: () => void;
+  onOpenShortcuts?: () => void;
+}
+
+interface QuickCommand {
+  id: string;
+  label: string;
+  keywords: string[];
+  shortcut?: string;
+  icon: React.ReactNode;
+  run: () => void;
 }
 
 function HighlightMatch({ text, query }: { text: string; query: string }) {
@@ -37,19 +73,215 @@ function HighlightMatch({ text, query }: { text: string; query: string }) {
   );
 }
 
-export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({ open, onClose }) => {
-  const { workspace, selectPage, createPage } = useWorkspace();
+export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
+  open,
+  onClose,
+  onToggleSidebar,
+  onOpenTemplates,
+  onOpenTrash,
+  onOpenLocalSync,
+  onOpenShortcuts,
+}) => {
+  const {
+    workspace,
+    activePage,
+    selectPage,
+    createPage,
+    updatePage,
+    duplicatePage,
+    toggleThemeQuick,
+    showToast,
+  } = useWorkspace();
+  const isDarkMode =
+    workspace.themeMode === 'dark' ||
+    (workspace.themeMode === 'auto' &&
+      typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('dark'));
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const activeOptionRef = useRef<HTMLButtonElement | null>(null);
 
-  const hits = useMemo(() => searchWorkspace(workspace.pages, query), [workspace.pages, query]);
-
   const trimmed = query.trim();
+  const commandMode = trimmed.startsWith('>');
+  const effectiveQuery = commandMode ? trimmed.slice(1).trim() : trimmed;
+
+  const hits = useMemo(
+    () => (commandMode ? [] : searchWorkspace(workspace.pages, trimmed)),
+    [workspace.pages, trimmed, commandMode]
+  );
+
+  const allCommands = useMemo<QuickCommand[]>(() => {
+    const list: QuickCommand[] = [
+      {
+        id: 'cmd-new-page',
+        label: 'New page',
+        keywords: ['create', 'add', 'document', 'note'],
+        icon: <FilePlus2 className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: () => createPage({ kind: 'page', title: '' }),
+      },
+      {
+        id: 'cmd-new-db',
+        label: 'New database',
+        keywords: ['create', 'table', 'board', 'kanban', 'gallery', 'calendar'],
+        icon: <Database className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: () => createPage({ kind: 'database', title: 'Untitled Database' }),
+      },
+      {
+        id: 'cmd-toggle-theme',
+        label: isDarkMode ? 'Switch to light mode' : 'Switch to dark mode',
+        keywords: ['theme', 'dark', 'light', 'appearance', 'color'],
+        shortcut: 'Ctrl+Shift+L',
+        icon: isDarkMode ? (
+          <Sun className="h-4 w-4 text-[var(--muted-foreground)]" />
+        ) : (
+          <Moon className="h-4 w-4 text-[var(--muted-foreground)]" />
+        ),
+        run: () => toggleThemeQuick(),
+      },
+    ];
+
+    if (onToggleSidebar) {
+      list.push({
+        id: 'cmd-toggle-sidebar',
+        label: 'Toggle sidebar',
+        keywords: ['navigation', 'collapse', 'hide', 'show', 'panel'],
+        shortcut: 'Ctrl+\\',
+        icon: <PanelLeft className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onToggleSidebar,
+      });
+    }
+
+    if (activePage && activePage.kind === 'page') {
+      list.push(
+        {
+          id: 'cmd-full-width',
+          label: activePage.fullWidth ? 'Use standard page width' : 'Toggle full width page',
+          keywords: ['wide', 'layout', 'width', 'expand'],
+          icon: <Maximize2 className="h-4 w-4 text-[var(--muted-foreground)]" />,
+          run: () => updatePage(activePage.id, { fullWidth: !activePage.fullWidth }),
+        },
+        {
+          id: 'cmd-small-text',
+          label: activePage.smallText ? 'Use standard text size' : 'Toggle small text',
+          keywords: ['font', 'size', 'compact', 'typography'],
+          icon: <Type className="h-4 w-4 text-[var(--muted-foreground)]" />,
+          run: () => updatePage(activePage.id, { smallText: !activePage.smallText }),
+        }
+      );
+    }
+
+    if (activePage) {
+      list.push(
+        {
+          id: 'cmd-lock-page',
+          label: activePage.locked ? 'Unlock current page' : 'Lock current page',
+          keywords: ['readonly', 'protect', 'freeze', 'edit'],
+          icon: activePage.locked ? (
+            <Unlock className="h-4 w-4 text-[var(--muted-foreground)]" />
+          ) : (
+            <Lock className="h-4 w-4 text-[var(--muted-foreground)]" />
+          ),
+          run: () => updatePage(activePage.id, { locked: !activePage.locked }),
+        },
+        {
+          id: 'cmd-duplicate-page',
+          label: 'Duplicate current page',
+          keywords: ['clone', 'copy'],
+          icon: <Copy className="h-4 w-4 text-[var(--muted-foreground)]" />,
+          run: () => duplicatePage(activePage.id),
+        },
+        {
+          id: 'cmd-export-md',
+          label: 'Export current page to Markdown',
+          keywords: ['download', 'save', 'md', 'backup'],
+          icon: <Download className="h-4 w-4 text-[var(--muted-foreground)]" />,
+          run: () => {
+            const md = exportPageToMarkdown(activePage);
+            const safeName =
+              (activePage.title || 'Untitled').replace(/[<>:"/\\|?*]/g, '').trim() || 'Untitled';
+            void triggerFileDownload(`${safeName}.md`, md, 'text/markdown;charset=utf-8').then(
+              (ok) => {
+                if (ok) showToast(`Exported "${safeName}.md"`);
+              }
+            );
+          },
+        }
+      );
+    }
+
+    if (onOpenTemplates) {
+      list.push({
+        id: 'cmd-templates',
+        label: 'Open templates gallery',
+        keywords: ['starter', 'presets', 'meeting', 'wiki'],
+        icon: <LayoutTemplate className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenTemplates,
+      });
+    }
+    if (onOpenLocalSync) {
+      list.push({
+        id: 'cmd-local-sync',
+        label: 'Open local sync & backup',
+        keywords: ['folder', 'json', 'markdown', 'export', 'import', 'offline'],
+        icon: <FolderSync className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenLocalSync,
+      });
+    }
+    if (onOpenShortcuts) {
+      list.push({
+        id: 'cmd-shortcuts',
+        label: 'View keyboard shortcuts',
+        keywords: ['keys', 'hotkeys', 'help'],
+        shortcut: 'Ctrl+/',
+        icon: <Keyboard className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenShortcuts,
+      });
+    }
+    if (onOpenTrash) {
+      list.push({
+        id: 'cmd-trash',
+        label: 'Open trash',
+        keywords: ['deleted', 'restore', 'bin'],
+        icon: <Trash2 className="h-4 w-4 text-[var(--muted-foreground)]" />,
+        run: onOpenTrash,
+      });
+    }
+
+    return list;
+  }, [
+    activePage,
+    isDarkMode,
+    createPage,
+    updatePage,
+    duplicatePage,
+    toggleThemeQuick,
+    showToast,
+    onToggleSidebar,
+    onOpenTemplates,
+    onOpenTrash,
+    onOpenLocalSync,
+    onOpenShortcuts,
+  ]);
+
+  const matchedCommands = useMemo(() => {
+    const q = effectiveQuery.toLowerCase();
+    if (!q) {
+      return commandMode ? allCommands : allCommands.slice(0, 5);
+    }
+    return allCommands.filter(
+      (cmd) =>
+        cmd.label.toLowerCase().includes(q) ||
+        cmd.keywords.some((kw) => kw.includes(q))
+    );
+  }, [allCommands, effectiveQuery, commandMode]);
+
   const showCreateRow =
-    trimmed.length > 0 && !hits.some((h) => h.title.toLowerCase() === trimmed.toLowerCase());
-  const totalCount = hits.length + (showCreateRow ? 1 : 0);
+    !commandMode &&
+    trimmed.length > 0 &&
+    !hits.some((h) => h.title.toLowerCase() === trimmed.toLowerCase());
+
+  const totalCount = hits.length + matchedCommands.length + (showCreateRow ? 1 : 0);
 
   useEffect(() => {
     activeOptionRef.current?.scrollIntoView({ block: 'nearest' });
@@ -75,17 +307,26 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({ open, on
       onClose();
       return;
     }
+    const cmdIdx = idx - hits.length;
+    if (cmdIdx >= 0 && cmdIdx < matchedCommands.length) {
+      const cmd = matchedCommands[cmdIdx];
+      onClose();
+      cmd.run();
+      return;
+    }
     if (showCreateRow) {
       createPage({ kind: 'page', title: trimmed });
       onClose();
     }
   };
 
+  const createRowIdx = hits.length + matchedCommands.length;
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
-      ariaLabel="Quick switcher search"
+      ariaLabel="Quick switcher and command palette"
       alignTop
       className="w-full max-w-[600px] overflow-hidden rounded-xl bg-[var(--popover-bg)] notion-popover"
     >
@@ -115,7 +356,7 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({ open, on
                 if (totalCount > 0) activateIndex(selectedIdx);
               }
             }}
-            placeholder="Search pages, databases, or text..."
+            placeholder="Search pages, databases, or type > for commands..."
             className="w-full bg-transparent text-[14.5px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]/65 focus:outline-none"
           />
           {query && (
@@ -131,67 +372,115 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({ open, on
         </div>
 
         {/* Results */}
-        <div className="max-h-[54vh] overflow-y-auto p-1.5">
-          <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--muted-foreground)]">
-            {trimmed ? `Results (${hits.length})` : 'Recent Pages'}
-          </div>
+        <div className="max-h-[56vh] overflow-y-auto p-1.5">
+          {!commandMode && hits.length > 0 && (
+            <>
+              <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--muted-foreground)]">
+                {trimmed ? `Pages (${hits.length})` : 'Recent Pages'}
+              </div>
 
-          {hits.map((hit, idx) => {
-            const active = idx === selectedIdx;
-            return (
-              <button
-                key={hit.pageId}
-                ref={active ? activeOptionRef : undefined}
-                type="button"
-                onMouseEnter={() => setSelectedIdx(idx)}
-                onClick={() => activateIndex(idx)}
-                className={`flex w-full items-start justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                  active ? 'bg-[var(--surface-hover)]' : ''
-                }`}
-              >
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-base leading-none">
-                    <PageIcon icon={hit.icon} kind={hit.kind} className="h-4 w-4 text-base" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13.5px] font-medium text-[var(--foreground)]">
-                        <HighlightMatch text={hit.title} query={trimmed} />
+              {hits.map((hit, idx) => {
+                const active = idx === selectedIdx;
+                return (
+                  <button
+                    key={hit.pageId}
+                    ref={active ? activeOptionRef : undefined}
+                    type="button"
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onClick={() => activateIndex(idx)}
+                    className={`flex w-full items-start justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      active ? 'bg-[var(--surface-hover)]' : ''
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-base leading-none">
+                        <PageIcon icon={hit.icon} kind={hit.kind} className="h-4 w-4 text-base" />
                       </span>
-                      {hit.kind === 'database' && (
-                        <span className="inline-flex items-center gap-0.5 rounded bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] border border-[var(--border)]">
-                          <Table2 className="h-2.5 w-2.5" />
-                          Database
-                        </span>
-                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[13.5px] font-medium text-[var(--foreground)]">
+                            <HighlightMatch text={hit.title} query={trimmed} />
+                          </span>
+                          {hit.kind === 'database' && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] border border-[var(--border)]">
+                              <Table2 className="h-2.5 w-2.5" />
+                              Database
+                            </span>
+                          )}
+                        </div>
+                        {hit.breadcrumb && (
+                          <div className="truncate text-[11.5px] text-[var(--muted-foreground)]">
+                            {hit.breadcrumb}
+                          </div>
+                        )}
+                        {trimmed && hit.snippet && (
+                          <div className="mt-0.5 truncate text-[12px] text-[var(--muted-foreground)]/85">
+                            <HighlightMatch text={hit.snippet} query={trimmed} />
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    {hit.breadcrumb && (
-                      <div className="truncate text-[11.5px] text-[var(--muted-foreground)]">
-                        {hit.breadcrumb}
-                      </div>
-                    )}
-                    {trimmed && hit.snippet && (
-                      <div className="mt-0.5 truncate text-[12px] text-[var(--muted-foreground)]/85">
-                        <HighlightMatch text={hit.snippet} query={trimmed} />
-                      </div>
-                    )}
-                  </div>
-                </div>
 
-                {active && (
-                  <CornerDownLeft className="mt-1 h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
-                )}
-              </button>
-            );
-          })}
+                    {active && (
+                      <CornerDownLeft className="mt-1 h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                    )}
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {matchedCommands.length > 0 && (
+            <div className={hits.length > 0 ? 'mt-2 border-t border-[var(--border)]/60 pt-1.5' : ''}>
+              <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--muted-foreground)]">
+                {commandMode ? `Commands (${matchedCommands.length})` : 'Quick Actions'}
+              </div>
+              {matchedCommands.map((cmd, idx) => {
+                const flatIdx = hits.length + idx;
+                const active = flatIdx === selectedIdx;
+                return (
+                  <button
+                    key={cmd.id}
+                    ref={active ? activeOptionRef : undefined}
+                    type="button"
+                    onMouseEnter={() => setSelectedIdx(flatIdx)}
+                    onClick={() => activateIndex(flatIdx)}
+                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      active ? 'bg-[var(--surface-hover)]' : ''
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                        {cmd.icon}
+                      </span>
+                      <span className="truncate text-[13.5px] text-[var(--foreground)]">
+                        <HighlightMatch text={cmd.label} query={effectiveQuery} />
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {cmd.shortcut && (
+                        <kbd className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                          {cmd.shortcut}
+                        </kbd>
+                      )}
+                      {active && (
+                        <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {showCreateRow && (
             <button
+              ref={selectedIdx === createRowIdx ? activeOptionRef : undefined}
               type="button"
-              onMouseEnter={() => setSelectedIdx(hits.length)}
-              onClick={() => activateIndex(hits.length)}
+              onMouseEnter={() => setSelectedIdx(createRowIdx)}
+              onClick={() => activateIndex(createRowIdx)}
               className={`mt-1 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13.5px] transition-colors ${
-                selectedIdx === hits.length ? 'bg-[var(--surface-hover)]' : ''
+                selectedIdx === createRowIdx ? 'bg-[var(--surface-hover)]' : ''
               }`}
             >
               <FilePlus2 className="h-4 w-4 text-[var(--accent)]" />
@@ -203,7 +492,7 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({ open, on
 
           {totalCount === 0 && (
             <div className="py-10 text-center text-xs text-[var(--muted-foreground)]">
-              No matching pages found.
+              {commandMode ? 'No matching commands found.' : 'No matching pages found.'}
             </div>
           )}
         </div>
@@ -212,7 +501,8 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({ open, on
         <div className="flex items-center justify-between border-t border-[var(--border)] bg-[var(--sidebar-bg)] px-4 py-2 text-[11px] text-[var(--muted-foreground)]">
           <div className="flex items-center gap-3">
             <span>↑↓ Select</span>
-            <span>↵ Open</span>
+            <span>↵ Run</span>
+            <span>&gt; Commands</span>
             <span>Esc Close</span>
           </div>
           <span>Offline Local Index</span>

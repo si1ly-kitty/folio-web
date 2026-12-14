@@ -27,6 +27,11 @@ const TrashModal = lazy(() =>
 const LocalSyncModal = lazy(() =>
   import('./web/components/modals/LocalSyncModal').then((m) => ({ default: m.LocalSyncModal }))
 );
+const KeyboardShortcutsModal = lazy(() =>
+  import('./web/components/modals/KeyboardShortcutsModal').then((m) => ({
+    default: m.KeyboardShortcutsModal,
+  }))
+);
 
 const ToastBanner: React.FC = () => {
   const toast = useWorkspaceToast();
@@ -72,6 +77,7 @@ const FolioWorkspaceShell: React.FC = () => {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [localSyncOpen, setLocalSyncOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [findTrigger, setFindTrigger] = useState(0);
   const [findReplaceTrigger, setFindReplaceTrigger] = useState(0);
   const [peekFindTrigger, setPeekFindTrigger] = useState(0);
@@ -169,6 +175,11 @@ const FolioWorkspaceShell: React.FC = () => {
         setSidebarOpen((v) => !v);
         return;
       }
+      if (mod && !e.shiftKey && !e.altKey && e.key === '/') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
       if (mod && e.shiftKey && key === 'l') {
         e.preventDefault();
         toggleThemeQuick();
@@ -184,7 +195,15 @@ const FolioWorkspaceShell: React.FC = () => {
         goForward();
         return;
       }
-      if (e.key === 'Escape' && !searchOpen && !templatesOpen && !trashOpen && !localSyncOpen && sidePeekPageId) {
+      if (
+        e.key === 'Escape' &&
+        !searchOpen &&
+        !templatesOpen &&
+        !trashOpen &&
+        !localSyncOpen &&
+        !shortcutsOpen &&
+        sidePeekPageId
+      ) {
         setSidePeekPageId(null);
       }
     };
@@ -197,6 +216,7 @@ const FolioWorkspaceShell: React.FC = () => {
     templatesOpen,
     trashOpen,
     localSyncOpen,
+    shortcutsOpen,
     setSidePeekPageId,
     goBack,
     goForward,
@@ -222,6 +242,7 @@ const FolioWorkspaceShell: React.FC = () => {
         onOpenTemplates={() => setTemplatesOpen(true)}
         onOpenTrash={() => setTrashOpen(true)}
         onOpenLocalSync={() => setLocalSyncOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
       {/* Right Workspace Column: Minimal Top Bar + Unified Single-Sheet Scroll Canvas */}
@@ -257,10 +278,26 @@ const FolioWorkspaceShell: React.FC = () => {
             findReplaceTrigger={peekReplaceTrigger}
           />
         )}
-        {searchOpen && <QuickSwitcherModal open onClose={() => setSearchOpen(false)} />}
+        {searchOpen && (
+          <QuickSwitcherModal
+            open
+            onClose={() => setSearchOpen(false)}
+            onToggleSidebar={() => {
+              setSidebarPeek(false);
+              setSidebarOpen((v) => !v);
+            }}
+            onOpenTemplates={() => setTemplatesOpen(true)}
+            onOpenTrash={() => setTrashOpen(true)}
+            onOpenLocalSync={() => setLocalSyncOpen(true)}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        )}
         {templatesOpen && <TemplatesModal open onClose={() => setTemplatesOpen(false)} />}
         {trashOpen && <TrashModal open onClose={() => setTrashOpen(false)} />}
         {localSyncOpen && <LocalSyncModal open onClose={() => setLocalSyncOpen(false)} />}
+        {shortcutsOpen && (
+          <KeyboardShortcutsModal open onClose={() => setShortcutsOpen(false)} />
+        )}
       </Suspense>
 
       <ToastBanner />

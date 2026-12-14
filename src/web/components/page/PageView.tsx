@@ -234,7 +234,7 @@ export const PageView: React.FC<PageViewProps> = ({
 
             {outlineOpen && (
               <div className="absolute right-0 top-0 w-56 max-h-[60vh] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--popover-bg)] p-2 notion-popover">
-                <div className="mb-1 px-2 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
+                <div className="mb-1 px-2 text-[11px] font-semibold tracking-tight text-[var(--muted-foreground)]">
                   On this page
                 </div>
                 <div className="space-y-0.5">

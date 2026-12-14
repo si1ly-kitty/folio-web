@@ -12,6 +12,7 @@ import {
   groupRowsByColumn,
   parseCsvText,
 } from './databaseEngine';
+import { evaluateFormulaColumn, evaluateFormulaExpression } from './formulaEngine';
 import {
   countWordsInDoc,
   exportPageToMarkdown,
@@ -580,6 +581,157 @@ test('workspace search ignores internal _linkedDatabaseId and backup import sani
   assert.equal(linkMarks.length, 0);
   const imgSrc = sanitized.content.content?.[1]?.attrs?.src;
   assert.equal(imgSrc, '');
+});
+
+test('formulaEngine safely evaluates arithmetic, conditionals, functions, and guards circular or unsafe expressions', () => {
+  const ws = createSeedWorkspace();
+  const db = ws.databases['db-product-roadmap'];
+  const row1 = ws.pages['row-rm-1']; // Priority: High, Effort (d): 5, Verified: true
+  assert.ok(db && row1);
+  const ctx = { row: row1, columns: db.columns };
+
+  assert.equal(evaluateFormulaExpression('2 + 3 * 4', ctx).value, 14);
+  assert.equal(evaluateFormulaExpression('(2 + 3) * 4', ctx).value, 20);
+  assert.equal(evaluateFormulaExpression('-5 + 8', ctx).value, 3);
+  assert.equal(
+    evaluateFormulaExpression(
+      'if(prop("Priority") == "High", prop("Effort (d)") * 2, prop("Effort (d)"))',
+      ctx
+    ).value,
+    10
+  );
+  assert.equal(
+    evaluateFormulaExpression('round(prop("Effort (d)") / 3, 2)', ctx).value,
+    1.67
+  );
+  assert.equal(
+    evaluateFormulaExpression('concat(upper(prop("Priority")), ": ", prop("Effort (d)"))', ctx).value,
+    'HIGH: 5'
+  );
+  assert.equal(
+    evaluateFormulaExpression('contains(prop("Initiative"), "Editor")', ctx).value,
+    true
+  );
+  assert.equal(
+    evaluateFormulaExpression('dateBetween("2026-12-20", "2026-12-10", "days")', ctx).value,
+    10
+  );
+  assert.equal(
+    evaluateFormulaExpression('empty("") && !empty(prop("Initiative"))', ctx).value,
+    true
+  );
+
+  // Division by zero and unknown/unsafe functions return clean errors without throwing
+  const divZero = evaluateFormulaExpression('10 / 0', ctx);
+  assert.ok(divZero.error && divZero.error.toLowerCase().includes('zero'));
+
+  const unsafe = evaluateFormulaExpression('eval("1+1")', ctx);
+  assert.ok(unsafe.error);
+
+  // Circular reference detection across formula columns
+  const cyclicCols = [
+    ...db.columns,
+    { id: 'fA', name: 'FA', type: 'formula' as const, width: 100, formula: 'prop("FB") + 1' },
+    { id: 'fB', name: 'FB', type: 'formula' as const, width: 100, formula: 'prop("FA") + 1' },
+  ];
+  const cyclic = evaluateFormulaColumn(row1, cyclicCols[cyclicCols.length - 2], cyclicCols);
+  assert.ok(cyclic.error && cyclic.error.toLowerCase().includes('circular'));
+});
+
+test('databaseEngine supports sorting, filtering, aggregating, and CSV exporting formula columns', () => {
+  const ws = createSeedWorkspace();
+  const db = ws.databases['db-product-roadmap'];
+  const rows = db.rowIds.map((id) => ws.pages[id]).filter(Boolean);
+  const scoreCol = db.columns.find((c) => c.id === 'weight');
+  assert.ok(scoreCol && scoreCol.type === 'formula');
+
+  // High priority rows have Effort * 2
+  const row1Score = getRowCellValue(ws.pages['row-rm-1'], scoreCol, db.columns);
+  assert.equal(row1Score, 10);
+
+  // Sort descending by Score formula column
+  const sorted = applySorts(rows, db.columns, [{ id: 's-score', columnId: 'weight', direction: 'desc' }]);
+  const firstScore = Number(getRowCellValue(sorted[0], scoreCol, db.columns));
+  const lastScore = Number(getRowCellValue(sorted[sorted.length - 1], scoreCol, db.columns));
+  assert.ok(firstScore >= lastScore);
+
+  // Filter formula column > 6
+  const filtered = applyFilters(rows, db.columns, [
+    { id: 'f-score', columnId: 'weight', operator: 'gt', value: '6' },
+  ]);
+  assert.ok(filtered.length > 0);
+  assert.ok(filtered.every((r) => Number(getRowCellValue(r, scoreCol, db.columns)) > 6));
+
+  // Sum aggregation on formula column matches manual sum
+  const expectedSum = rows.reduce((acc, r) => acc + Number(getRowCellValue(r, scoreCol, db.columns) ?? 0), 0);
+  const agg = computeColumnAggregation(rows, scoreCol, 'sum', db.columns);
+  assert.equal(agg, String(expectedSum));
+
+  // CSV export includes evaluated Score values
+  const csv = exportDatabaseRowsToCsv(db, rows);
+  assert.ok(csv.includes('Score'));
+  assert.ok(csv.includes(',10,'));
+});
+
+test('markdownCodec round-trips custom YAML pageProperties and string percentage image widths', () => {
+  const ws = createSeedWorkspace();
+  const welcome = ws.pages['page-welcome'];
+  const pageWithCustomProps = {
+    ...welcome,
+    pageProperties: [
+      { id: 'p1', name: 'Owner', type: 'text' as const, value: 'Local Team' },
+      { id: 'p2', name: 'Tags', type: 'multiSelect' as const, value: ['Offline', 'Notes'] },
+      { id: 'p3', name: 'Published', type: 'checkbox' as const, value: true },
+      { id: 'p4', name: 'Due Date', type: 'date' as const, value: '2026-12-31' },
+      { id: 'p5', name: 'Docs', type: 'url' as const, value: 'https://example.org/docs' },
+    ],
+    content: {
+      type: 'doc',
+      content: [
+        {
+          type: 'image',
+          attrs: {
+            src: 'https://example.org/diagram.png',
+            alt: 'Architecture',
+            width: '75%',
+            caption: 'Offline flow',
+          },
+        },
+        {
+          type: 'image',
+          attrs: {
+            src: 'https://example.org/full.png',
+            alt: 'Full width',
+            width: '100%',
+          },
+        },
+      ],
+    },
+  };
+
+  const md = exportPageToMarkdown(pageWithCustomProps);
+  assert.ok(md.includes('<!-- image: {"width":"75%","caption":"Offline flow"} -->'));
+  assert.ok(!md.includes('"width":"100%"'));
+
+  const imported = importMarkdownToPageDraft(md, 'Fallback');
+  assert.ok(imported.pageProperties && imported.pageProperties.length === 5);
+
+  const byName = Object.fromEntries(imported.pageProperties!.map((p) => [p.name, p]));
+  assert.equal(byName.Owner.type, 'text');
+  assert.equal(byName.Owner.value, 'Local Team');
+  assert.equal(byName.Tags.type, 'multiSelect');
+  assert.deepEqual(byName.Tags.value, ['Offline', 'Notes']);
+  assert.equal(byName.Published.type, 'checkbox');
+  assert.equal(byName.Published.value, true);
+  assert.equal(byName['Due Date'].type, 'date');
+  assert.equal(byName['Due Date'].value, '2026-12-31');
+  assert.equal(byName.Docs.type, 'url');
+  assert.equal(byName.Docs.value, 'https://example.org/docs');
+
+  const img0 = imported.content.content?.[0];
+  assert.equal(img0?.type, 'image');
+  assert.equal(img0?.attrs?.width, '75%');
+  assert.equal(img0?.attrs?.caption, 'Offline flow');
 });
 
 

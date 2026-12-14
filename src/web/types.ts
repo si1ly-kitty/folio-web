@@ -25,6 +25,7 @@ export type PropertyType =
   | 'url'
   | 'email'
   | 'phone'
+  | 'formula'
   | 'createdTime'
   | 'lastEditedTime';
 
@@ -43,6 +44,7 @@ export interface DatabaseColumn {
   width?: number;
   options?: PropertyOption[];
   format?: 'number' | 'percent' | 'currency';
+  formula?: string;
 }
 
 export type FilterOperator =

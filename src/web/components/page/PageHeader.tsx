@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -54,6 +54,36 @@ export const PageHeader: React.FC<PageHeaderProps> = memo(({ page, backlinks, on
   const [newPropType, setNewPropType] = useState<PagePropertyDef['type']>('text');
   const [tagDraftByProp, setTagDraftByProp] = useState<Record<string, string>>({});
   const [backlinksOpen, setBacklinksOpen] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(page.title);
+  const titleDebounceRef = useRef<number | null>(null);
+  const latestTitleDraftRef = useRef(page.title);
+  const latestPageIdRef = useRef(page.id);
+  const latestServerTitleRef = useRef(page.title);
+
+  latestServerTitleRef.current = page.title;
+
+  const flushTitleDraft = useCallback(() => {
+    if (titleDebounceRef.current !== null) {
+      window.clearTimeout(titleDebounceRef.current);
+      titleDebounceRef.current = null;
+    }
+    const pending = latestTitleDraftRef.current;
+    if (pending !== latestServerTitleRef.current) {
+      updatePage(latestPageIdRef.current, { title: pending });
+    }
+  }, [updatePage]);
+
+  // Flush pending title when switching pages or unmounting
+  useEffect(() => {
+    if (latestPageIdRef.current !== page.id) {
+      flushTitleDraft();
+      latestPageIdRef.current = page.id;
+    }
+    setTitleDraft(page.title);
+    latestTitleDraftRef.current = page.title;
+  }, [page.id, page.title, flushTitleDraft]);
+
+  useEffect(() => () => flushTitleDraft(), [flushTitleDraft]);
 
   const readOnly = page.locked;
   const hasCover = Boolean(page.cover);
@@ -72,7 +102,7 @@ export const PageHeader: React.FC<PageHeaderProps> = memo(({ page, backlinks, on
     const observer = new ResizeObserver(syncHeight);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [page.title, page.smallText, page.fullWidth]);
+  }, [titleDraft, page.smallText, page.fullWidth]);
 
   // Focus newly created blank page title automatically
   useEffect(() => {
@@ -481,13 +511,26 @@ export const PageHeader: React.FC<PageHeaderProps> = memo(({ page, backlinks, on
           ref={titleRef}
           rows={1}
           aria-label="Page title"
-          value={page.title}
+          value={titleDraft}
           disabled={readOnly}
-          onChange={(e) => updatePage(page.id, { title: e.target.value.replace(/\r?\n/g, '') })}
+          onChange={(e) => {
+            const next = e.target.value.replace(/\r?\n/g, '');
+            setTitleDraft(next);
+            latestTitleDraftRef.current = next;
+            if (titleDebounceRef.current !== null) {
+              window.clearTimeout(titleDebounceRef.current);
+            }
+            titleDebounceRef.current = window.setTimeout(() => {
+              titleDebounceRef.current = null;
+              updatePage(latestPageIdRef.current, { title: latestTitleDraftRef.current });
+            }, 140);
+          }}
+          onBlur={() => flushTitleDraft()}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.preventDefault();
+              flushTitleDraft();
               onTitleEnter();
             }
           }}
@@ -672,12 +715,13 @@ export const PageHeader: React.FC<PageHeaderProps> = memo(({ page, backlinks, on
                         </span>
                         <input
                           type="text"
+                          size={1}
                           aria-label={prop.name}
                           disabled={readOnly}
                           value={typeof prop.value === 'string' ? prop.value : ''}
                           onChange={(e) => updateSingleProperty(prop.id, { value: e.target.value })}
                           placeholder="Empty"
-                          className={`col-start-1 row-start-1 w-full rounded-[4px] px-2 py-0.5 text-[12.5px] font-medium focus:outline-none ${
+                          className={`col-start-1 row-start-1 min-w-0 w-full rounded-[4px] px-2 py-0.5 text-[12.5px] font-medium focus:outline-none ${
                             typeof prop.value === 'string' && prop.value
                               ? st.pillClass
                               : 'bg-transparent text-[var(--muted-foreground)]'
