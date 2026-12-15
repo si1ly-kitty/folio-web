@@ -17,6 +17,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Navigation & Workspace',
     items: [
       { label: 'Quick switcher & commands', keys: ['Ctrl/⌘', 'K'] },
+      { label: 'Quick Capture & Scratchpad', keys: ['Alt', 'N'] },
+      { label: 'CSS Snippets & Custom Commands', keys: ['Ctrl/⌘', 'Shift', 'E'] },
       { label: 'Commands only in switcher', keys: ['>'] },
       { label: "Today's Daily Note", keys: ['Ctrl/⌘', 'Shift', 'D'] },
       { label: 'Global Task Hub', keys: ['Ctrl/⌘', 'Shift', 'T'] },
@@ -41,6 +43,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: 'Math Equation (KaTeX)', keys: ['/math'] },
       { label: 'Mermaid Diagram', keys: ['/mermaid'] },
       { label: 'Synced Block', keys: ['/synced'] },
+      { label: 'Live Database Dashboard', keys: ['/dashboard'] },
+      { label: 'Action Macro Button', keys: ['/button'] },
       { label: 'Link or create page', keys: ['[['] },
       { label: 'Insert toggle block', keys: ['>>', 'Space'] },
       { label: 'Find in page / database', keys: ['Ctrl/⌘', 'F'] },

@@ -284,6 +284,28 @@ function renderBlockNodes(nodes?: RichDocNode[], indent = ''): string {
         blocks.push(`${indent}<!-- pdf-embed: ${JSON.stringify({ src, title })} -->`);
         break;
       }
+      case 'dashboardBlock': {
+        const title = typeof node.attrs?.title === 'string' ? node.attrs.title : 'Live Database Dashboard';
+        const databaseId = typeof node.attrs?.databaseId === 'string' ? node.attrs.databaseId : '';
+        const metricColumnId = typeof node.attrs?.metricColumnId === 'string' ? node.attrs.metricColumnId : '';
+        const groupByColumnId = typeof node.attrs?.groupByColumnId === 'string' ? node.attrs.groupByColumnId : '';
+        blocks.push(
+          `${indent}<!-- dashboard-block: ${JSON.stringify({ title, databaseId, metricColumnId, groupByColumnId })} -->`
+        );
+        break;
+      }
+      case 'actionButton': {
+        const label = typeof node.attrs?.label === 'string' ? node.attrs.label : 'Log Quick Update';
+        const icon = typeof node.attrs?.icon === 'string' ? node.attrs.icon : '⚡';
+        const actionKind = node.attrs?.actionKind === 'runMacro' ? 'runMacro' : 'dailyLog';
+        const databaseId = typeof node.attrs?.databaseId === 'string' ? node.attrs.databaseId : '';
+        const macroId = typeof node.attrs?.macroId === 'string' ? node.attrs.macroId : '';
+        const logText = typeof node.attrs?.logText === 'string' ? node.attrs.logText : '';
+        blocks.push(
+          `${indent}<!-- action-button: ${JSON.stringify({ label, icon, actionKind, databaseId, macroId, logText })} -->`
+        );
+        break;
+      }
       default: {
         if (node.content) {
           blocks.push(renderBlockNodes(node.content, indent));
@@ -756,6 +778,60 @@ function parseMarkdownBlockLines(lines: string[]): RichDocNode[] {
       continue;
     }
 
+    const dashboardMatch = /^<!--\s*dashboard-block:\s*(\{.*\})\s*-->$/.exec(trimmed);
+    if (dashboardMatch) {
+      try {
+        const meta = JSON.parse(dashboardMatch[1]) as {
+          title?: string;
+          databaseId?: string;
+          metricColumnId?: string;
+          groupByColumnId?: string;
+        };
+        content.push({
+          type: 'dashboardBlock',
+          attrs: {
+            title: meta.title ?? 'Live Database Dashboard',
+            databaseId: meta.databaseId ?? '',
+            metricColumnId: meta.metricColumnId ?? '',
+            groupByColumnId: meta.groupByColumnId ?? '',
+          },
+        });
+      } catch {
+        // Ignore malformed dashboard comment
+      }
+      i++;
+      continue;
+    }
+
+    const actionButtonMatch = /^<!--\s*action-button:\s*(\{.*\})\s*-->$/.exec(trimmed);
+    if (actionButtonMatch) {
+      try {
+        const meta = JSON.parse(actionButtonMatch[1]) as {
+          label?: string;
+          icon?: string;
+          actionKind?: string;
+          databaseId?: string;
+          macroId?: string;
+          logText?: string;
+        };
+        content.push({
+          type: 'actionButton',
+          attrs: {
+            label: meta.label ?? 'Log Quick Update',
+            icon: meta.icon ?? '⚡',
+            actionKind: meta.actionKind === 'runMacro' ? 'runMacro' : 'dailyLog',
+            databaseId: meta.databaseId ?? '',
+            macroId: meta.macroId ?? '',
+            logText: meta.logText ?? '',
+          },
+        });
+      } catch {
+        // Ignore malformed action button comment
+      }
+      i++;
+      continue;
+    }
+
     if (trimmed === '$$') {
       const mathLines: string[] = [];
       i++;
@@ -1178,6 +1254,12 @@ export function extractPlainTextFromDoc(doc: RichDocNode | undefined): string {
       out += '\n';
     } else if (node.type === 'syncedBlock') {
       if (typeof node.attrs?.title === 'string') appendSeparated(node.attrs.title);
+      out += '\n';
+    } else if (node.type === 'dashboardBlock') {
+      if (typeof node.attrs?.title === 'string') appendSeparated(node.attrs.title);
+      out += '\n';
+    } else if (node.type === 'actionButton') {
+      if (typeof node.attrs?.label === 'string') appendSeparated(node.attrs.label);
       out += '\n';
     }
     if (node.content) {

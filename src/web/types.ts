@@ -108,9 +108,11 @@ export type DatabaseViewType =
   | 'calendar'
   | 'timeline'
   | 'chart'
+  | 'pivot'
   | 'form';
 
-export type DatabaseChartType = 'bar' | 'donut' | 'line';
+export type DatabaseChartType = 'bar' | 'stacked' | 'donut' | 'line';
+export type PivotAggregationType = 'count' | 'sum' | 'avg' | 'min' | 'max';
 
 export interface DatabaseView {
   id: string;
@@ -123,8 +125,13 @@ export interface DatabaseView {
   endDateColumnId?: string;
   chartType?: DatabaseChartType;
   chartGroupByColumnId?: string;
+  chartSeriesColumnId?: string;
   chartMetricColumnId?: string;
   chartMetricAggregation?: 'count' | 'sum' | 'avg';
+  pivotRowColumnId?: string;
+  pivotColColumnId?: string;
+  pivotMetricColumnId?: string;
+  pivotAggregation?: PivotAggregationType;
   quickFilters?: DatabaseQuickFilter[];
   activeQuickFilterId?: string | null;
   visiblePropertyIds: string[];
@@ -158,6 +165,32 @@ export interface DatabaseAutomationRule {
   actionValue?: PropertyValue;
 }
 
+export type DatabaseMacroStepType = 'createRow' | 'updateMatchingRows' | 'appendDailyLog';
+
+export interface DatabaseMacroStep {
+  id: string;
+  type: DatabaseMacroStepType;
+  /** Used by createRow */
+  rowTitle?: string;
+  rowIcon?: string;
+  /** Used by updateMatchingRows (optional match filter; if omitted updates all rows) */
+  matchColumnId?: string;
+  matchValue?: string;
+  /** Property values applied by createRow or updateMatchingRows */
+  setValues?: Record<string, PropertyValue>;
+  /** Used by appendDailyLog */
+  logText?: string;
+}
+
+export interface DatabaseButtonMacro {
+  id: string;
+  name: string;
+  icon: string;
+  color?: NotionColor;
+  description?: string;
+  steps: DatabaseMacroStep[];
+}
+
 export interface DatabaseSchema {
   id: string;
   title: string;
@@ -167,6 +200,7 @@ export interface DatabaseSchema {
   rowIds: string[];
   templates?: DatabaseRowTemplate[];
   automations?: DatabaseAutomationRule[];
+  macros?: DatabaseButtonMacro[];
 }
 
 export interface PagePropertyDef {
@@ -287,6 +321,36 @@ export interface PageRecord {
   order: number;
 }
 
+export interface CustomCssSnippet {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  css: string;
+  updatedAt: number;
+}
+
+export interface CustomSlashCommand {
+  id: string;
+  command: string;
+  title: string;
+  description: string;
+  icon: string;
+  markdown: string;
+  updatedAt: number;
+}
+
+export interface WorkspaceBackupEntry {
+  id: string;
+  createdAt: number;
+  reason: 'auto' | 'manual' | 'pre-restore';
+  pageCount: number;
+  databaseCount: number;
+  workspaceName: string;
+  sizeBytes: number;
+  payloadJson: string;
+}
+
 export interface WorkspaceData {
   version: number;
   workspaceName: string;
@@ -295,6 +359,10 @@ export interface WorkspaceData {
   syncedBlocks?: Record<string, SyncedBlockRecord>;
   flashcardProgress?: Record<string, FlashcardReviewState>;
   dailyActivity?: Record<string, number>;
+  cssSnippets?: CustomCssSnippet[];
+  customCommands?: CustomSlashCommand[];
+  scratchpadText?: string;
+  autoBackupEnabled?: boolean;
   activePageId: string;
   themeMode: ThemeMode;
   themePreset?: ThemePreset;

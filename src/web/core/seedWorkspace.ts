@@ -1,5 +1,6 @@
 import type { DatabaseSchema, PageRecord, WorkspaceData } from '../types';
 import { COVER_PRESETS } from './palette';
+import { STARTER_CSS_SNIPPETS, STARTER_CUSTOM_COMMANDS } from './snippetSandbox';
 
 export function createSeedWorkspace(): WorkspaceData {
   const now = Date.now();
@@ -158,6 +159,18 @@ export function createSeedWorkspace(): WorkspaceData {
           cardCover: 'cover',
         },
         {
+          id: 'view-roadmap-pivot',
+          name: 'Pivot Summary',
+          type: 'pivot',
+          filters: [],
+          sorts: [],
+          pivotRowColumnId: 'status',
+          pivotColColumnId: 'priority',
+          pivotMetricColumnId: 'points',
+          pivotAggregation: 'sum',
+          visiblePropertyIds: ['status', 'priority', 'points'],
+        },
+        {
           id: 'view-roadmap-form',
           name: 'Intake Form',
           type: 'form',
@@ -177,6 +190,54 @@ export function createSeedWorkspace(): WorkspaceData {
           actionType: 'setProperty',
           actionColumnId: 'shipped',
           actionValue: true,
+        },
+      ],
+      macros: [
+        {
+          id: 'macro-add-sprint-item',
+          name: 'Add Sprint Task',
+          icon: '🚀',
+          color: 'blue',
+          description: 'Creates a new High-priority In Progress initiative and logs it to Today’s Daily Note.',
+          steps: [
+            {
+              id: 'step-create-sprint',
+              type: 'createRow',
+              rowTitle: 'New Sprint Initiative',
+              rowIcon: '⚡',
+              setValues: {
+                status: 'In Progress',
+                priority: 'High',
+                tags: ['Editor'],
+                points: 3,
+                shipped: false,
+              },
+            },
+            {
+              id: 'step-log-sprint',
+              type: 'appendDailyLog',
+              logText: 'Kicked off a new Sprint Initiative in Product Roadmap.',
+            },
+          ],
+        },
+        {
+          id: 'macro-promote-review',
+          name: 'Complete Review Items',
+          icon: '✅',
+          color: 'green',
+          description: 'Moves all In Review rows to Done (triggering auto-verification).',
+          steps: [
+            {
+              id: 'step-update-review',
+              type: 'updateMatchingRows',
+              matchColumnId: 'status',
+              matchValue: 'In Review',
+              setValues: {
+                status: 'Done',
+                shipped: true,
+              },
+            },
+          ],
         },
       ],
       templates: [
@@ -1226,5 +1287,10 @@ export function createSeedWorkspace(): WorkspaceData {
     themePreset: 'default',
     accentColor: '',
     writingGoalWords: 500,
+    cssSnippets: STARTER_CSS_SNIPPETS.map((s) => ({ ...s })),
+    customCommands: STARTER_CUSTOM_COMMANDS.map((c) => ({ ...c })),
+    scratchpadText:
+      'Quick offline scratchpad — jot fleeting ideas, paste snippets, or promote to a full Folio page anytime.',
+    autoBackupEnabled: true,
   };
 }

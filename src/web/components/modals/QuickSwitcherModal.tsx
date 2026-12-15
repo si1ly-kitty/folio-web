@@ -3,6 +3,7 @@ import {
   Brain,
   CalendarDays,
   CheckSquare,
+  Code2,
   Columns2,
   Copy,
   CornerDownLeft,
@@ -12,6 +13,7 @@ import {
   FilePlus2,
   Flame,
   FolderSync,
+  GitFork,
   Hash,
   History,
   Keyboard,
@@ -25,17 +27,20 @@ import {
   PenTool,
   Search,
   Star,
+  StickyNote,
   Sun,
   Table2,
   Trash2,
   Type,
   Unlock,
   X,
+  Zap,
 } from 'lucide-react';
 import { exportPageToStandaloneHtml } from '../../core/htmlExporter';
 import { exportPageToMarkdown } from '../../core/markdownCodec';
+import { sharedWorkspaceSearchIndex } from '../../core/searchIndex';
 import { triggerFileDownload } from '../../core/storage';
-import { extractPageTags, searchWorkspace, type SearchWorkspaceOptions } from '../../core/workspaceGraph';
+import { extractPageTags } from '../../core/workspaceGraph';
 import { useWorkspace } from '../../store/WorkspaceContext';
 import { PageIcon } from '../common/EmojiPicker';
 import { ModalDialog } from '../common/ModalDialog';
@@ -46,6 +51,9 @@ interface QuickSwitcherModalProps {
   onToggleSidebar?: () => void;
   onToggleSplitPane?: () => void;
   onToggleZenMode?: () => void;
+  onOpenQuickCapture?: (tab?: 'capture' | 'scratchpad') => void;
+  onOpenEcosystemStudio?: (tab?: 'css' | 'commands') => void;
+  onOpenSchemaVisualizer?: () => void;
   onOpenTasks?: () => void;
   onOpenFlashcards?: () => void;
   onOpenActivity?: () => void;
@@ -100,6 +108,9 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
   onToggleSidebar,
   onToggleSplitPane,
   onToggleZenMode,
+  onOpenQuickCapture,
+  onOpenEcosystemStudio,
+  onOpenSchemaVisualizer,
   onOpenTasks,
   onOpenFlashcards,
   onOpenActivity,
@@ -154,25 +165,26 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
       .map(([t]) => t);
   }, [workspace.pages]);
 
-  const searchOptions = useMemo<SearchWorkspaceOptions>(() => {
+  const updatedAfterMs = useMemo(() => {
     const now = Date.now();
-    const updatedAfter =
-      updatedWithin === 'today'
-        ? now - 24 * 60 * 60 * 1000
-        : updatedWithin === 'week'
-        ? now - 7 * 24 * 60 * 60 * 1000
-        : undefined;
-    return {
-      kind: kindFilter,
-      favoritesOnly,
-      updatedAfter,
-      tag: tagFilter || undefined,
-    };
-  }, [kindFilter, favoritesOnly, updatedWithin, tagFilter]);
+    return updatedWithin === 'today'
+      ? now - 24 * 60 * 60 * 1000
+      : updatedWithin === 'week'
+      ? now - 7 * 24 * 60 * 60 * 1000
+      : undefined;
+  }, [updatedWithin]);
 
   const hits = useMemo(
-    () => (commandMode ? [] : searchWorkspace(workspace.pages, trimmed, searchOptions)),
-    [workspace.pages, trimmed, commandMode, searchOptions]
+    () =>
+      commandMode
+        ? []
+        : sharedWorkspaceSearchIndex.search(workspace, trimmed, {
+            kindFilter,
+            favoritesOnly,
+            updatedAfter: updatedAfterMs,
+            tagFilter: tagFilter || undefined,
+          }),
+    [workspace, trimmed, commandMode, kindFilter, favoritesOnly, updatedAfterMs, tagFilter]
   );
 
   const allCommands = useMemo<QuickCommand[]>(() => {
@@ -220,6 +232,44 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
       },
     ];
 
+    if (onOpenQuickCapture) {
+      list.push(
+        {
+          id: 'cmd-quick-capture',
+          label: 'Quick Capture (Note or Task)',
+          keywords: ['capture', 'inbox', 'quick', 'tray', 'task', 'daily'],
+          shortcut: 'Alt+N',
+          icon: <Zap className="h-4 w-4 text-[var(--accent)]" />,
+          run: () => onOpenQuickCapture('capture'),
+        },
+        {
+          id: 'cmd-scratchpad',
+          label: 'Open Persistent Scratchpad',
+          keywords: ['scratchpad', 'draft', 'sticky', 'jot', 'notes'],
+          icon: <StickyNote className="h-4 w-4 text-amber-500" />,
+          run: () => onOpenQuickCapture('scratchpad'),
+        }
+      );
+    }
+    if (onOpenEcosystemStudio) {
+      list.push({
+        id: 'cmd-ecosystem-studio',
+        label: 'Open CSS Snippets & Custom Slash Commands',
+        keywords: ['css', 'snippets', 'custom', 'slash', 'commands', 'plugins', 'extensions'],
+        shortcut: 'Ctrl+Shift+E',
+        icon: <Code2 className="h-4 w-4 text-[var(--accent)]" />,
+        run: () => onOpenEcosystemStudio('css'),
+      });
+    }
+    if (onOpenSchemaVisualizer) {
+      list.push({
+        id: 'cmd-schema-visualizer',
+        label: 'Open Database Schema ER Visualizer',
+        keywords: ['schema', 'er', 'diagram', 'relations', 'rollups', 'databases', 'graph'],
+        icon: <GitFork className="h-4 w-4 text-emerald-500" />,
+        run: onOpenSchemaVisualizer,
+      });
+    }
     if (onOpenTasks) {
       list.push({
         id: 'cmd-tasks',
@@ -436,6 +486,9 @@ export const QuickSwitcherModal: React.FC<QuickSwitcherModalProps> = ({
     onToggleSidebar,
     onToggleSplitPane,
     onToggleZenMode,
+    onOpenQuickCapture,
+    onOpenEcosystemStudio,
+    onOpenSchemaVisualizer,
     onOpenTasks,
     onOpenFlashcards,
     onOpenActivity,

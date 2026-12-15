@@ -15,6 +15,7 @@ import {
   Star,
   Timer,
   X,
+  Zap,
 } from 'lucide-react';
 import { getBreadcrumbChain } from '../../core/workspaceGraph';
 import { useWorkspace } from '../../store/WorkspaceContext';
@@ -38,6 +39,7 @@ interface TopBarProps {
   onPeekSidebar?: () => void;
   onPeekSidebarLeave?: () => void;
   onOpenFind?: () => void;
+  onOpenQuickCapture?: () => void;
 }
 
 function playPomodoroChime(): void {
@@ -99,6 +101,7 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   onPeekSidebar,
   onPeekSidebarLeave,
   onOpenFind,
+  onOpenQuickCapture,
 }) => {
   const {
     workspace,
@@ -324,6 +327,18 @@ export const TopBar: React.FC<TopBarProps> = memo(({
             <span className="hidden shrink-0 whitespace-nowrap px-1.5 text-[12px] tabular-nums text-[var(--muted-foreground)] md:inline">
               {formatEditedShort(activePage.updatedAt)}
             </span>
+
+            {onOpenQuickCapture && (
+              <button
+                type="button"
+                aria-label="Quick Capture (Alt+N)"
+                title="Quick Capture & Scratchpad (Alt+N)"
+                onClick={onOpenQuickCapture}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <Zap className="h-3.5 w-3.5" />
+              </button>
+            )}
 
             {/* Minimal Local Pomodoro Timer */}
             <div className="relative">

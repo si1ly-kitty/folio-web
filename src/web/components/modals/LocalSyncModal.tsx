@@ -1,7 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Check,
+  Clock,
   Copy,
   Download,
   FileUp,
@@ -14,10 +15,12 @@ import {
   Shield,
   ShieldCheck,
   Terminal,
+  Trash2,
   Unlock,
   Upload,
   X,
 } from 'lucide-react';
+import type { WorkspaceBackupEntry } from '../../types';
 import {
   buildBulkImportFromEntries,
   extractFilesFromZipBytes,
@@ -25,7 +28,9 @@ import {
   type ImportedFileEntry,
 } from '../../core/bulkImporter';
 import {
+  deleteRotatedBackupSnapshot,
   exportWorkspaceWithAssetsAsJsonFile,
+  listRotatedBackupSnapshots,
   parseWorkspaceBackupImport,
   triggerFileDownload,
 } from '../../core/storage';
@@ -59,6 +64,9 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({ open, onClose })
     nativePlatformInfo,
     connectLocalFolder,
     syncLocalFolderNow,
+    setAutoBackupEnabled,
+    takeManualBackupSnapshot,
+    restoreBackupSnapshot,
     showToast,
   } = useWorkspace();
 
@@ -77,6 +85,19 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({ open, onClose })
   const [vaultBusy, setVaultBusy] = useState(false);
   const [pendingEncryptedText, setPendingEncryptedText] = useState<string | null>(null);
   const [decryptPassphrase, setDecryptPassphrase] = useState('');
+  const [backupEntries, setBackupEntries] = useState<WorkspaceBackupEntry[]>([]);
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void listRotatedBackupSnapshots().then((list) => {
+      if (active) setBackupEntries(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -448,6 +469,137 @@ StartupWMClass=FolioWorkspace`;
               <FileUp className="h-3.5 w-3.5" />
               <span>Import .md</span>
             </button>
+          </div>
+
+          {/* Automatic Local Backup Rotation Ring */}
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--foreground)]">
+                <Clock className="h-4 w-4 text-[var(--accent)]" />
+                <span>Automatic Backup Rotation</span>
+                <span className="rounded bg-[var(--sidebar-bg)] px-1.5 py-0.5 text-[10.5px] tabular-nums text-[var(--muted-foreground)]">
+                  {backupEntries.length}/8 snapshots
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+                  <input
+                    type="checkbox"
+                    aria-label="Enable automatic backup rotation"
+                    checked={workspace.autoBackupEnabled !== false}
+                    onChange={(e) => setAutoBackupEnabled(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  />
+                  <span>Auto</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={async () => {
+                    setBackupBusy(true);
+                    try {
+                      await takeManualBackupSnapshot();
+                      const refreshed = await listRotatedBackupSnapshots();
+                      setBackupEntries(refreshed);
+                    } finally {
+                      setBackupBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-3 w-3 ${backupBusy ? 'animate-spin' : ''}`} />
+                  <span>Take Snapshot Now</span>
+                </button>
+              </div>
+            </div>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Automatically rotates up to 8 local IndexedDB recovery points every 5 minutes of editing.
+            </p>
+            {backupEntries.length > 0 ? (
+              <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                {backupEntries.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)] px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-medium text-[var(--foreground)]">
+                        <span>
+                          {new Date(entry.createdAt).toLocaleString(undefined, {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        <span className="rounded bg-[var(--background)] px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-[var(--muted-foreground)]">
+                          {entry.reason}
+                        </span>
+                      </div>
+                      <div className="text-[11px] tabular-nums text-[var(--muted-foreground)]">
+                        {entry.pageCount} pages · {entry.databaseCount} DBs ·{' '}
+                        {Math.max(1, Math.round(entry.sizeBytes / 1024))} KB
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={backupBusy}
+                        onClick={async () => {
+                          setBackupBusy(true);
+                          try {
+                            await restoreBackupSnapshot(entry);
+                            onClose();
+                          } catch (err) {
+                            setErrorMsg(
+                              err instanceof Error ? err.message : 'Failed to restore backup.'
+                            );
+                          } finally {
+                            setBackupBusy(false);
+                          }
+                        }}
+                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
+                      >
+                        Restore
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Download backup from ${new Date(entry.createdAt).toLocaleTimeString()}`}
+                        onClick={() => {
+                          const stamp = new Date(entry.createdAt)
+                            .toISOString()
+                            .slice(0, 16)
+                            .replace(/[:T]/g, '-');
+                          void triggerFileDownload(
+                            `folio-snapshot-${stamp}.json`,
+                            entry.payloadJson,
+                            'application/json;charset=utf-8'
+                          );
+                        }}
+                        className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete backup ${entry.id}`}
+                        onClick={async () => {
+                          const next = await deleteRotatedBackupSnapshot(entry.id);
+                          setBackupEntries(next);
+                        }}
+                        className="rounded p-1 text-[var(--muted-foreground)] hover:bg-red-500/10 hover:text-red-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-md border border-dashed border-[var(--border)] px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
+                No local rotation snapshots recorded yet. Click &ldquo;Take Snapshot Now&rdquo; to save your first recovery point.
+              </div>
+            )}
           </div>
 
           {/* Notion ZIP & Obsidian Bulk Importer */}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, PieChart, TrendingUp } from 'lucide-react';
+import { BarChart3, Layers, PieChart, TrendingUp } from 'lucide-react';
 import type {
   DatabaseChartType,
   DatabaseSchema,
@@ -8,6 +8,7 @@ import type {
   PageRecord,
 } from '../../types';
 import { computeChartSeries } from '../../core/databaseEngine';
+import { computeMultiSeriesChart } from '../../core/pivotEngine';
 
 interface ChartViewProps {
   db: DatabaseSchema;
@@ -61,6 +62,11 @@ export const ChartView: React.FC<ChartViewProps> = ({
 
   const groupCol =
     db.columns.find((c) => c.id === view.chartGroupByColumnId) ?? groupableCols[0];
+  const seriesCol =
+    db.columns.find((c) => c.id === view.chartSeriesColumnId) ??
+    (chartType === 'stacked'
+      ? groupableCols.find((c) => c.id !== groupCol?.id) ?? groupableCols[0]
+      : undefined);
   const metricAgg = view.chartMetricAggregation ?? 'count';
   const metricCol =
     metricAgg === 'count'
@@ -79,6 +85,23 @@ export const ChartView: React.FC<ChartViewProps> = ({
         allDatabases
       ),
     [rows, groupCol, metricCol, metricAgg, db.columns, allPages, allDatabases]
+  );
+
+  const multiSeries = useMemo(
+    () =>
+      seriesCol
+        ? computeMultiSeriesChart(
+            rows,
+            groupCol,
+            seriesCol,
+            metricCol,
+            metricAgg,
+            db.columns,
+            allPages,
+            allDatabases
+          )
+        : null,
+    [rows, groupCol, seriesCol, metricCol, metricAgg, db.columns, allPages, allDatabases]
   );
 
   const totalValue = useMemo(
@@ -100,6 +123,7 @@ export const ChartView: React.FC<ChartViewProps> = ({
           {(
             [
               ['bar', 'Bar', <BarChart3 key="bar" className="h-3.5 w-3.5" />],
+              ['stacked', 'Stacked', <Layers key="stacked" className="h-3.5 w-3.5" />],
               ['donut', 'Donut', <PieChart key="donut" className="h-3.5 w-3.5" />],
               ['line', 'Line', <TrendingUp key="line" className="h-3.5 w-3.5" />],
             ] as const
@@ -138,6 +162,28 @@ export const ChartView: React.FC<ChartViewProps> = ({
               ))}
             </select>
           </label>
+
+          {(chartType === 'stacked' || chartType === 'line') && groupableCols.length > 1 && (
+            <label className="inline-flex items-center gap-1.5 text-[var(--muted-foreground)]">
+              <span>Split by</span>
+              <select
+                aria-label="Chart series split property"
+                disabled={readOnly}
+                value={view.chartSeriesColumnId ?? (chartType === 'stacked' ? seriesCol?.id ?? '' : '')}
+                onChange={(e) =>
+                  onUpdateView({ chartSeriesColumnId: e.target.value || undefined })
+                }
+                className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+              >
+                {chartType === 'line' && <option value="">None (Single line)</option>}
+                {groupableCols.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <label className="inline-flex items-center gap-1.5 text-[var(--muted-foreground)]">
             <span>Metric</span>
@@ -285,6 +331,141 @@ export const ChartView: React.FC<ChartViewProps> = ({
             );
           })()}
 
+          {/* MULTI-SERIES STACKED BAR CHART */}
+          {chartType === 'stacked' && multiSeries && (() => {
+            const width = Math.max(460, multiSeries.buckets.length * 96);
+            const height = 250;
+            const padLeft = 42;
+            const padRight = 20;
+            const padTop = 26;
+            const padBottom = 42;
+            const plotW = width - padLeft - padRight;
+            const plotH = height - padTop - padBottom;
+            const slotW = plotW / Math.max(1, multiSeries.buckets.length);
+            const barW = Math.min(56, Math.max(24, slotW * 0.56));
+
+            return (
+              <div className="space-y-3">
+                <div className="overflow-x-auto">
+                  <svg
+                    role="img"
+                    aria-label={`${db.title} stacked bar chart`}
+                    viewBox={`0 0 ${width} ${height}`}
+                    className="mx-auto h-[250px] w-full max-w-[780px]"
+                  >
+                    {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+                      const y = padTop + plotH * (1 - t);
+                      const tickVal = Math.round(multiSeries.maxTotal * t * 10) / 10;
+                      return (
+                        <g key={t}>
+                          <line
+                            x1={padLeft}
+                            y1={y}
+                            x2={width - padRight}
+                            y2={y}
+                            stroke="currentColor"
+                            strokeOpacity={0.1}
+                            strokeDasharray={t === 0 ? undefined : '3 3'}
+                          />
+                          <text
+                            x={padLeft - 8}
+                            y={y + 3.5}
+                            textAnchor="end"
+                            fontSize="10"
+                            fill="currentColor"
+                            opacity={0.55}
+                            className="font-mono"
+                          >
+                            {tickVal}
+                          </text>
+                        </g>
+                      );
+                    })}
+
+                    {multiSeries.buckets.map((bucket, idx) => {
+                      const x = padLeft + idx * slotW + (slotW - barW) / 2;
+                      let cursorY = padTop + plotH;
+
+                      return (
+                        <g key={bucket.groupLabel}>
+                          {multiSeries.series.map((s) => {
+                            const val = Math.max(0, bucket.values[s.key] ?? 0);
+                            if (val <= 0) return null;
+                            const segH = Math.max(2, (val / multiSeries.maxTotal) * plotH);
+                            cursorY -= segH;
+                            const fill = CHART_FILL_HEX[s.color] ?? CHART_FILL_HEX.blue;
+                            const isHover = hoveredKey === s.key;
+                            return (
+                              <rect
+                                key={`${bucket.groupLabel}-${s.key}`}
+                                x={x}
+                                y={cursorY}
+                                width={barW}
+                                height={segH}
+                                rx={2}
+                                fill={fill}
+                                fillOpacity={hoveredKey && !isHover ? 0.35 : 0.9}
+                                onMouseEnter={() => setHoveredKey(s.key)}
+                                onMouseLeave={() => setHoveredKey(null)}
+                                className="cursor-pointer transition-opacity"
+                              >
+                                <title>{`${bucket.groupLabel} · ${s.label}: ${val}`}</title>
+                              </rect>
+                            );
+                          })}
+                          <text
+                            x={x + barW / 2}
+                            y={Math.max(padTop - 4, cursorY - 6)}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fontWeight="600"
+                            fill="currentColor"
+                            className="font-mono"
+                          >
+                            {bucket.total}
+                          </text>
+                          <text
+                            x={x + barW / 2}
+                            y={height - 16}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fill="currentColor"
+                            opacity={0.8}
+                          >
+                            {bucket.groupLabel.length > 13
+                              ? `${bucket.groupLabel.slice(0, 12)}…`
+                              : bucket.groupLabel}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+                </div>
+
+                {/* Multi-Series Legend */}
+                <div className="flex flex-wrap items-center justify-center gap-3 text-xs">
+                  {multiSeries.series.map((s) => (
+                    <button
+                      key={`stack-leg-${s.key}`}
+                      type="button"
+                      onMouseEnter={() => setHoveredKey(s.key)}
+                      onMouseLeave={() => setHoveredKey(null)}
+                      className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 transition-colors ${
+                        hoveredKey === s.key ? 'bg-[var(--surface-hover)] font-medium' : ''
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-sm"
+                        style={{ backgroundColor: CHART_FILL_HEX[s.color] }}
+                      />
+                      <span className="text-[var(--foreground)]">{s.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* DONUT CHART */}
           {chartType === 'donut' && (() => {
             const radius = 74;
@@ -392,9 +573,12 @@ export const ChartView: React.FC<ChartViewProps> = ({
             );
           })()}
 
-          {/* LINE CHART */}
+          {/* LINE CHART (Single or Multi-Series) */}
           {chartType === 'line' && (() => {
-            const width = Math.max(460, series.length * 90);
+            const useMultiLine = Boolean(view.chartSeriesColumnId && multiSeries && multiSeries.series.length > 0);
+            const bucketCount = useMultiLine ? multiSeries!.buckets.length : series.length;
+            const yMax = useMultiLine ? multiSeries!.maxSingleSeriesValue : maxValue;
+            const width = Math.max(460, bucketCount * 90);
             const height = 240;
             const padLeft = 42;
             const padRight = 28;
@@ -402,6 +586,133 @@ export const ChartView: React.FC<ChartViewProps> = ({
             const padBottom = 42;
             const plotW = width - padLeft - padRight;
             const plotH = height - padTop - padBottom;
+
+            if (useMultiLine && multiSeries) {
+              return (
+                <div className="space-y-3">
+                  <div className="overflow-x-auto">
+                    <svg
+                      role="img"
+                      aria-label={`${db.title} multi-series line chart`}
+                      viewBox={`0 0 ${width} ${height}`}
+                      className="mx-auto h-[240px] w-full max-w-[780px]"
+                    >
+                      {[0, 0.5, 1].map((t) => {
+                        const y = padTop + plotH * (1 - t);
+                        return (
+                          <g key={t}>
+                            <line
+                              x1={padLeft}
+                              y1={y}
+                              x2={width - padRight}
+                              y2={y}
+                              stroke="currentColor"
+                              strokeOpacity={0.1}
+                              strokeDasharray={t === 0 ? undefined : '3 3'}
+                            />
+                            <text
+                              x={padLeft - 8}
+                              y={y + 3.5}
+                              textAnchor="end"
+                              fontSize="10"
+                              fill="currentColor"
+                              opacity={0.55}
+                              className="font-mono"
+                            >
+                              {Math.round(yMax * t * 10) / 10}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {multiSeries.series.map((s) => {
+                        const stroke = CHART_FILL_HEX[s.color] ?? CHART_FILL_HEX.blue;
+                        const pts = multiSeries.buckets.map((b, idx) => {
+                          const x =
+                            multiSeries.buckets.length === 1
+                              ? padLeft + plotW / 2
+                              : padLeft + (idx / (multiSeries.buckets.length - 1)) * plotW;
+                          const val = Math.max(0, b.values[s.key] ?? 0);
+                          const y = padTop + plotH - (val / yMax) * plotH;
+                          return { x, y, val, label: b.groupLabel };
+                        });
+                        const dimmed = hoveredKey && hoveredKey !== s.key;
+                        return (
+                          <g
+                            key={`ml-${s.key}`}
+                            opacity={dimmed ? 0.25 : 1}
+                            onMouseEnter={() => setHoveredKey(s.key)}
+                            onMouseLeave={() => setHoveredKey(null)}
+                            className="cursor-pointer transition-opacity"
+                          >
+                            <polyline
+                              fill="none"
+                              stroke={stroke}
+                              strokeWidth={hoveredKey === s.key ? 3 : 2.2}
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                              points={pts.map((p) => `${p.x},${p.y}`).join(' ')}
+                            />
+                            {pts.map((p) => (
+                              <circle
+                                key={`${s.key}-${p.label}`}
+                                cx={p.x}
+                                cy={p.y}
+                                r={hoveredKey === s.key ? 5 : 3.5}
+                                fill={stroke}
+                                stroke="var(--background)"
+                                strokeWidth={1.5}
+                              >
+                                <title>{`${s.label} · ${p.label}: ${p.val}`}</title>
+                              </circle>
+                            ))}
+                          </g>
+                        );
+                      })}
+
+                      {multiSeries.buckets.map((b, idx) => {
+                        const x =
+                          multiSeries.buckets.length === 1
+                            ? padLeft + plotW / 2
+                            : padLeft + (idx / (multiSeries.buckets.length - 1)) * plotW;
+                        return (
+                          <text
+                            key={`xl-${b.groupLabel}`}
+                            x={x}
+                            y={height - 16}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fill="currentColor"
+                            opacity={0.8}
+                          >
+                            {b.groupLabel.length > 13
+                              ? `${b.groupLabel.slice(0, 12)}…`
+                              : b.groupLabel}
+                          </text>
+                        );
+                      })}
+                    </svg>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3 text-xs">
+                    {multiSeries.series.map((s) => (
+                      <button
+                        key={`ml-leg-${s.key}`}
+                        type="button"
+                        onMouseEnter={() => setHoveredKey(s.key)}
+                        onMouseLeave={() => setHoveredKey(null)}
+                        className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 hover:bg-[var(--surface-hover)]"
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: CHART_FILL_HEX[s.color] }}
+                        />
+                        <span className="text-[var(--foreground)]">{s.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
 
             const points = series.map((d, idx) => {
               const x =

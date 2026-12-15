@@ -57,6 +57,21 @@ const ActivityHeatmapModal = lazy(() =>
 const ThemeStudioModal = lazy(() =>
   import('./web/components/modals/ThemeStudioModal').then((m) => ({ default: m.ThemeStudioModal }))
 );
+const QuickCaptureModal = lazy(() =>
+  import('./web/components/modals/QuickCaptureModal').then((m) => ({
+    default: m.QuickCaptureModal,
+  }))
+);
+const EcosystemStudioModal = lazy(() =>
+  import('./web/components/modals/EcosystemStudioModal').then((m) => ({
+    default: m.EcosystemStudioModal,
+  }))
+);
+const SchemaVisualizerModal = lazy(() =>
+  import('./web/components/modals/SchemaVisualizerModal').then((m) => ({
+    default: m.SchemaVisualizerModal,
+  }))
+);
 
 const ToastBanner: React.FC = () => {
   const toast = useWorkspaceToast();
@@ -114,6 +129,9 @@ const FolioWorkspaceShell: React.FC = () => {
   const [flashcardsOpen, setFlashcardsOpen] = useState(false);
   const [heatmapOpen, setHeatmapOpen] = useState(false);
   const [themeStudioOpen, setThemeStudioOpen] = useState(false);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [ecosystemStudioOpen, setEcosystemStudioOpen] = useState(false);
+  const [schemaVisualizerOpen, setSchemaVisualizerOpen] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [zenSpotlight, setZenSpotlight] = useState(true);
   const [pageScrolled, setPageScrolled] = useState(false);
@@ -239,6 +257,16 @@ const FolioWorkspaceShell: React.FC = () => {
         setSearchOpen((v) => !v);
         return;
       }
+      if ((e.altKey && !mod && !e.shiftKey && key === 'n') || (mod && e.shiftKey && !e.altKey && e.code === 'Space')) {
+        e.preventDefault();
+        setQuickCaptureOpen((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && key === 'e') {
+        e.preventDefault();
+        setEcosystemStudioOpen((v) => !v);
+        return;
+      }
       if (mod && e.shiftKey && !e.altKey && key === 'd') {
         e.preventDefault();
         openOrCreateDailyNote();
@@ -356,7 +384,10 @@ const FolioWorkspaceShell: React.FC = () => {
         !taskHubOpen &&
         !flashcardsOpen &&
         !heatmapOpen &&
-        !themeStudioOpen
+        !themeStudioOpen &&
+        !quickCaptureOpen &&
+        !ecosystemStudioOpen &&
+        !schemaVisualizerOpen
       ) {
         if (sidePeekPageId) {
           setSidePeekPageId(null);
@@ -382,6 +413,9 @@ const FolioWorkspaceShell: React.FC = () => {
     flashcardsOpen,
     heatmapOpen,
     themeStudioOpen,
+    quickCaptureOpen,
+    ecosystemStudioOpen,
+    schemaVisualizerOpen,
     zenMode,
     setSidePeekPageId,
     openOrCreateDailyNote,
@@ -392,6 +426,13 @@ const FolioWorkspaceShell: React.FC = () => {
     undoWorkspace,
     redoWorkspace,
   ]);
+
+  // Listen for Schema Visualizer launch requests from Database toolbars
+  useEffect(() => {
+    const onOpenSchema = () => setSchemaVisualizerOpen(true);
+    window.addEventListener('folio:open-schema-visualizer', onOpenSchema);
+    return () => window.removeEventListener('folio:open-schema-visualizer', onOpenSchema);
+  }, []);
 
   const zenWordCount = useMemo(
     () => (zenMode && activePage?.kind === 'page' ? countWordsInDoc(activePage.content) : 0),
@@ -432,6 +473,9 @@ const FolioWorkspaceShell: React.FC = () => {
           onOpenTrash={() => setTrashOpen(true)}
           onOpenLocalSync={() => setLocalSyncOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+          onOpenEcosystemStudio={() => setEcosystemStudioOpen(true)}
+          onOpenSchemaVisualizer={() => setSchemaVisualizerOpen(true)}
         />
       )}
 
@@ -464,6 +508,7 @@ const FolioWorkspaceShell: React.FC = () => {
                 setFindTrigger((n) => n + 1);
               }
             }}
+            onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           />
         )}
 
@@ -579,12 +624,22 @@ const FolioWorkspaceShell: React.FC = () => {
             onOpenTrash={() => setTrashOpen(true)}
             onOpenLocalSync={() => setLocalSyncOpen(true)}
             onOpenShortcuts={() => setShortcutsOpen(true)}
+            onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+            onOpenEcosystemStudio={() => setEcosystemStudioOpen(true)}
+            onOpenSchemaVisualizer={() => setSchemaVisualizerOpen(true)}
           />
         )}
         {taskHubOpen && <TaskHubModal open onClose={() => setTaskHubOpen(false)} />}
         {flashcardsOpen && <FlashcardsModal open onClose={() => setFlashcardsOpen(false)} />}
         {heatmapOpen && <ActivityHeatmapModal open onClose={() => setHeatmapOpen(false)} />}
         {themeStudioOpen && <ThemeStudioModal open onClose={() => setThemeStudioOpen(false)} />}
+        {quickCaptureOpen && <QuickCaptureModal open onClose={() => setQuickCaptureOpen(false)} />}
+        {ecosystemStudioOpen && (
+          <EcosystemStudioModal open onClose={() => setEcosystemStudioOpen(false)} />
+        )}
+        {schemaVisualizerOpen && (
+          <SchemaVisualizerModal open onClose={() => setSchemaVisualizerOpen(false)} />
+        )}
         {graphOpen && <GraphViewModal open onClose={() => setGraphOpen(false)} />}
         {historyOpen && (
           <VersionHistoryModal

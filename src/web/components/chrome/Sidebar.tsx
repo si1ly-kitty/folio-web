@@ -7,6 +7,7 @@ import {
   CheckSquare,
   ChevronRight,
   ChevronsLeft,
+  Code2,
   Copy,
   CornerLeftUp,
   Database,
@@ -14,6 +15,7 @@ import {
   FileText,
   Flame,
   FolderSync,
+  GitFork,
   Keyboard,
   LayoutTemplate,
   ListFilter,
@@ -29,6 +31,7 @@ import {
   Table2,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { buildSidebarTree, getBreadcrumbChain, type SidebarTreeNode } from '../../core/workspaceGraph';
 import { useWorkspace } from '../../store/WorkspaceContext';
@@ -55,6 +58,9 @@ interface SidebarProps {
   onOpenTrash: () => void;
   onOpenLocalSync: () => void;
   onOpenShortcuts?: () => void;
+  onOpenQuickCapture?: () => void;
+  onOpenEcosystemStudio?: () => void;
+  onOpenSchemaVisualizer?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = memo(({
@@ -73,6 +79,9 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onOpenTrash,
   onOpenLocalSync,
   onOpenShortcuts,
+  onOpenQuickCapture,
+  onOpenEcosystemStudio,
+  onOpenSchemaVisualizer,
 }) => {
   const {
     workspace,
@@ -575,6 +584,25 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           </kbd>
         </button>
 
+        {onOpenQuickCapture && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenQuickCapture();
+              if (typeof window !== 'undefined' && window.innerWidth < 768) onClose();
+            }}
+            className="flex h-[30px] w-full items-center justify-between rounded-md px-2 text-[13.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <Zap className="h-3.5 w-3.5" />
+              <span>Quick Capture</span>
+            </span>
+            <kbd className="rounded border border-[var(--border)] bg-[var(--background)] px-1 py-[1px] font-mono text-[10px] text-[var(--muted-foreground)]">
+              Alt+N
+            </kbd>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => {
@@ -935,6 +963,31 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               >
                 <Palette className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">Themes</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {(onOpenEcosystemStudio || onOpenSchemaVisualizer) && (
+          <div className="grid grid-cols-2 gap-1 pb-0.5">
+            {onOpenEcosystemStudio && (
+              <button
+                type="button"
+                onClick={onOpenEcosystemStudio}
+                className="flex h-[28px] items-center gap-1.5 rounded-md px-2 text-[12.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <Code2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Snippets</span>
+              </button>
+            )}
+            {onOpenSchemaVisualizer && (
+              <button
+                type="button"
+                onClick={onOpenSchemaVisualizer}
+                className="flex h-[28px] items-center gap-1.5 rounded-md px-2 text-[12.5px] text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)] transition-colors"
+              >
+                <GitFork className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Schema</span>
               </button>
             )}
           </div>

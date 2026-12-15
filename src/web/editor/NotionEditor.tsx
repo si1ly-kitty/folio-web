@@ -12,6 +12,7 @@ import { Typography } from '@tiptap/extension-typography';
 import {
   ArrowDown,
   ArrowUp,
+  BarChart3,
   Bold,
   Bookmark,
   CheckSquare,
@@ -52,6 +53,7 @@ import {
   Type,
   Underline as UnderlineIcon,
   X,
+  Zap,
 } from 'lucide-react';
 import type { NotionColor, PageFontStyle, RichDocNode } from '../types';
 import { importMarkdownToPageDraft } from '../core/markdownCodec';
@@ -60,6 +62,7 @@ import { saveAssetBlob } from '../core/storage';
 import { useWorkspaceActions } from '../store/WorkspaceContext';
 import { PageIcon } from '../components/common/EmojiPicker';
 import {
+  ActionButtonExtension,
   AudioNoteExtension,
   BlockColorExtension,
   BookmarkExtension,
@@ -67,6 +70,7 @@ import {
   collectFindMatches,
   ColumnExtension,
   ColumnListExtension,
+  DashboardBlockExtension,
   FindHighlightExtension,
   findHighlightPluginKey,
   InlineDatabaseExtension,
@@ -117,7 +121,7 @@ interface NotionEditorProps {
   findReplaceTrigger?: number;
 }
 
-type SlashCategory = 'Basic blocks' | 'Media & Embeds' | 'Database' | 'Layout';
+type SlashCategory = 'Basic blocks' | 'Media & Embeds' | 'Database' | 'Layout' | 'Custom Templates';
 
 interface SlashCommandItem {
   id: string;
@@ -167,6 +171,7 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
     createSyncedBlock,
     selectPage,
     getAllActivePages,
+    getCustomCommands,
     registerFlushHook,
     showToast,
   } = useWorkspaceActions();
@@ -560,6 +565,47 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
         run: (_ed, _upload, createDb) => createDb(),
       },
       {
+        id: 'dashboard-block',
+        category: 'Database',
+        label: 'Live Database Dashboard',
+        description: 'Live cross-database KPI cards and status rollup chart',
+        keywords: ['dashboard', 'kpi', 'metrics', 'chart', 'rollup', 'summary', 'analytics'],
+        icon: <BarChart3 className="h-4 w-4 text-[var(--accent)]" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'dashboardBlock',
+              attrs: { title: 'Live Database Dashboard', databaseId: '', metricColumnId: '', groupByColumnId: '' },
+            })
+            .run(),
+      },
+      {
+        id: 'action-button',
+        category: 'Database',
+        label: 'Action Macro Button',
+        description: 'One-click button to run a database macro or log to Daily Note',
+        keywords: ['button', 'macro', 'action', 'automate', 'trigger', 'daily'],
+        icon: <Zap className="h-4 w-4 text-amber-500" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'actionButton',
+              attrs: {
+                label: 'Log Quick Update',
+                icon: '⚡',
+                actionKind: 'dailyLog',
+                databaseId: '',
+                macroId: '',
+                logText: '',
+              },
+            })
+            .run(),
+      },
+      {
         id: 'columns-2',
         category: 'Layout',
         label: '2 columns',
@@ -605,15 +651,35 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
   );
 
   const filteredSlashCommands = useMemo(() => {
+    const customItems: SlashCommandItem[] = slashState.open
+      ? getCustomCommands().map((cmd) => ({
+          id: `custom-${cmd.id}`,
+          category: 'Custom Templates',
+          label: cmd.title,
+          description: cmd.description || `Insert /${cmd.command} template`,
+          shortcut: `/${cmd.command}`,
+          keywords: [cmd.command, cmd.title.toLowerCase(), 'custom', 'template', 'snippet'],
+          icon: <span className="text-sm leading-none">{cmd.icon || '⚡'}</span>,
+          run: (ed) => {
+            const draft = importMarkdownToPageDraft(cmd.markdown, cmd.title);
+            const blocks = draft.content.content;
+            if (blocks && blocks.length > 0) {
+              ed.chain().focus().insertContent(blocks).run();
+            }
+          },
+        }))
+      : [];
+
+    const allItems = [...slashCommands, ...customItems];
     const q = slashState.query.trim().toLowerCase();
-    if (!q) return slashCommands;
-    return slashCommands.filter(
+    if (!q) return allItems;
+    return allItems.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
         item.keywords.some((k) => k.includes(q))
     );
-  }, [slashCommands, slashState.query]);
+  }, [slashCommands, slashState.open, slashState.query, getCustomCommands]);
 
   const filteredWikiPages = useMemo(() => {
     if (!wikiState.open) return [];
@@ -716,6 +782,8 @@ export const NotionEditor: React.FC<NotionEditorProps> = ({
       SectionEmbedExtension,
       AudioNoteExtension,
       PdfEmbedExtension,
+      DashboardBlockExtension,
+      ActionButtonExtension,
       ColumnExtension,
       ColumnListExtension,
       FindHighlightExtension,

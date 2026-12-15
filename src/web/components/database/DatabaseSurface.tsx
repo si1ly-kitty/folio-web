@@ -21,6 +21,7 @@ import {
   Filter,
   GanttChart,
   GitFork,
+  Grid3X3,
   GripVertical,
   Hash,
   Kanban,
@@ -32,6 +33,7 @@ import {
   Mail,
   MoreHorizontal,
   Phone,
+  Play,
   Plus,
   Search,
   Sigma,
@@ -52,6 +54,7 @@ import type {
   ColumnAggregation,
   DatabaseColumn,
   DatabaseFilter,
+  DatabaseMacroStepType,
   DatabaseQuickFilter,
   DatabaseSchema,
   DatabaseSort,
@@ -84,6 +87,7 @@ import { AssetImage } from '../common/AssetImage';
 import { EmojiPicker, PageIcon } from '../common/EmojiPicker';
 import { ChartView } from './ChartView';
 import { FormView } from './FormView';
+import { PivotView } from './PivotView';
 import { PropertyCell } from './PropertyCell';
 import { TimelineView } from './TimelineView';
 
@@ -179,6 +183,7 @@ function viewIcon(type: DatabaseViewType): React.ReactNode {
   if (type === 'calendar') return <Calendar className="h-3.5 w-3.5" />;
   if (type === 'timeline') return <GanttChart className="h-3.5 w-3.5" />;
   if (type === 'chart') return <BarChart3 className="h-3.5 w-3.5" />;
+  if (type === 'pivot') return <Grid3X3 className="h-3.5 w-3.5" />;
   if (type === 'form') return <ClipboardList className="h-3.5 w-3.5" />;
   return <Table2 className="h-3.5 w-3.5" />;
 }
@@ -428,6 +433,9 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
     addDatabaseAutomation,
     toggleDatabaseAutomation,
     deleteDatabaseAutomation,
+    runDatabaseMacro,
+    addDatabaseMacro,
+    deleteDatabaseMacro,
     addDatabaseSubItem,
     updateRowDependencies,
     duplicatePage,
@@ -444,6 +452,17 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
   const [sortBarOpen, setSortBarOpen] = useState(false);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [macrosOpen, setMacrosOpen] = useState(false);
+  const [macroName, setMacroName] = useState('');
+  const [macroIcon, setMacroIcon] = useState('⚡');
+  const [macroStepType, setMacroStepType] = useState<DatabaseMacroStepType>('createRow');
+  const [macroRowTitle, setMacroRowTitle] = useState('New Item');
+  const [macroMatchCol, setMacroMatchCol] = useState('');
+  const [macroMatchVal, setMacroMatchVal] = useState('');
+  const [macroTargetCol, setMacroTargetCol] = useState('');
+  const [macroTargetVal, setMacroTargetVal] = useState('');
+  const [macroLogText, setMacroLogText] = useState('');
+  const [tableScrollTop, setTableScrollTop] = useState(0);
   const [autoName, setAutoName] = useState('');
   const [autoTriggerType, setAutoTriggerType] = useState<AutomationTriggerType>('propertyEquals');
   const [autoTriggerCol, setAutoTriggerCol] = useState('');
@@ -505,6 +524,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
 
   const anyDbPopoverOpen =
     automationsOpen ||
+    macrosOpen ||
     addViewMenuOpen ||
     propsMenuOpen ||
     groupMenuOpen ||
@@ -521,6 +541,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
       if (e.key === 'Escape') {
         e.stopPropagation();
         setAutomationsOpen(false);
+        setMacrosOpen(false);
         setAddViewMenuOpen(false);
         setPropsMenuOpen(false);
         setGroupMenuOpen(false);
@@ -1177,6 +1198,7 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                         ['calendar', 'Calendar view', <Calendar key="c" className="h-3.5 w-3.5" />],
                         ['timeline', 'Timeline (Gantt)', <GanttChart key="tl" className="h-3.5 w-3.5" />],
                         ['chart', 'Chart view', <BarChart3 key="ch" className="h-3.5 w-3.5" />],
+                        ['pivot', 'Pivot Table', <Grid3X3 key="pv" className="h-3.5 w-3.5" />],
                         ['form', 'Intake Form', <ClipboardList key="fm" className="h-3.5 w-3.5" />],
                       ] as const
                     ).map(([type, label, icon]) => (
@@ -1533,6 +1555,268 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
               <CornerDownRight className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Sub-items</span>
             </button>
+          )}
+
+          {/* Schema ER Visualizer trigger */}
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('folio:open-schema-visualizer'))}
+            title="Visualize database relations & rollups ER schema"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] whitespace-nowrap shrink-0 text-[var(--muted-foreground)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+          >
+            <GitFork className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Schema</span>
+          </button>
+
+          {/* Database Macro Buttons Builder Popover */}
+          {!readOnly && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const defaultCol =
+                    db.columns.find((c) => c.type === 'status' || c.type === 'select') ??
+                    db.columns.find((c) => c.type !== 'title');
+                  if (!macroMatchCol && defaultCol) setMacroMatchCol(defaultCol.id);
+                  if (!macroTargetCol && defaultCol) setMacroTargetCol(defaultCol.id);
+                  setMacrosOpen((v) => !v);
+                }}
+                title="Create & manage one-click multi-step macro buttons"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] whitespace-nowrap shrink-0 transition-colors ${
+                  (db.macros?.length ?? 0) > 0
+                    ? 'bg-[var(--accent)]/10 font-medium text-[var(--accent)]'
+                    : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  Macros{(db.macros?.length ?? 0) > 0 ? ` (${db.macros?.length})` : ''}
+                </span>
+              </button>
+
+              {macrosOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setMacrosOpen(false)} />
+                  <div className="absolute right-0 top-8 z-40 w-80 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-3 text-xs notion-popover">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--foreground)]">
+                        <Play className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        Database Macro Buttons
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Close macros popover"
+                        onClick={() => setMacrosOpen(false)}
+                        className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="mb-3 max-h-36 space-y-1.5 overflow-y-auto">
+                      {(db.macros ?? []).length === 0 ? (
+                        <div className="rounded bg-[var(--sidebar-bg)] px-2.5 py-2 text-[11px] text-[var(--muted-foreground)]">
+                          No macro buttons yet. Define a declarative button below.
+                        </div>
+                      ) : (
+                        (db.macros ?? []).map((macro) => (
+                          <div
+                            key={macro.id}
+                            className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                runDatabaseMacro(db.id, macro.id);
+                                setMacrosOpen(false);
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-[var(--accent)]"
+                            >
+                              <span>{macro.icon}</span>
+                              <span className="truncate font-medium text-[var(--foreground)]">
+                                {macro.name}
+                              </span>
+                              <span className="text-[10px] text-[var(--muted-foreground)]">
+                                ({macro.steps.length} step{macro.steps.length === 1 ? '' : 's'})
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete macro ${macro.name}`}
+                              onClick={() => deleteDatabaseMacro(db.id, macro.id)}
+                              className="rounded p-1 text-[var(--muted-foreground)] hover:bg-red-500/10 hover:text-red-500"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!macroName.trim()) return;
+                        const col = db.columns.find((c) => c.id === macroTargetCol);
+                        const parsedVal: PropertyValue =
+                          col?.type === 'checkbox'
+                            ? /^(true|1|yes)$/i.test(macroTargetVal)
+                            : col?.type === 'number'
+                            ? Number(macroTargetVal) || 0
+                            : macroTargetVal;
+                        addDatabaseMacro(db.id, {
+                          name: macroName.trim(),
+                          icon: macroIcon.trim() || '⚡',
+                          color: 'blue',
+                          steps: [
+                            macroStepType === 'createRow'
+                              ? {
+                                  id: `st-${Date.now().toString(36)}`,
+                                  type: 'createRow',
+                                  rowTitle: macroRowTitle.trim() || 'New Item',
+                                  rowIcon: macroIcon.trim() || '⚡',
+                                  setValues: macroTargetCol ? { [macroTargetCol]: parsedVal } : {},
+                                }
+                              : macroStepType === 'updateMatchingRows'
+                              ? {
+                                  id: `st-${Date.now().toString(36)}`,
+                                  type: 'updateMatchingRows',
+                                  matchColumnId: macroMatchCol || undefined,
+                                  matchValue: macroMatchVal || undefined,
+                                  setValues: macroTargetCol ? { [macroTargetCol]: parsedVal } : {},
+                                }
+                              : {
+                                  id: `st-${Date.now().toString(36)}`,
+                                  type: 'appendDailyLog',
+                                  logText: macroLogText.trim() || `Ran ${macroName.trim()} on ${db.title}`,
+                                },
+                          ],
+                        });
+                        setMacroName('');
+                        setMacroLogText('');
+                      }}
+                      className="space-y-2 border-t border-[var(--border)] pt-2.5"
+                    >
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          aria-label="Macro icon"
+                          value={macroIcon}
+                          onChange={(e) => setMacroIcon(e.target.value)}
+                          className="w-10 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-center"
+                        />
+                        <input
+                          type="text"
+                          aria-label="Macro button name"
+                          value={macroName}
+                          onChange={(e) => setMacroName(e.target.value)}
+                          placeholder="Button name (e.g. Start Sprint)…"
+                          className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1"
+                        />
+                      </div>
+
+                      <select
+                        aria-label="Macro action type"
+                        value={macroStepType}
+                        onChange={(e) => setMacroStepType(e.target.value as DatabaseMacroStepType)}
+                        className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1"
+                      >
+                        <option value="createRow">Action: Create new row</option>
+                        <option value="updateMatchingRows">Action: Update matching rows</option>
+                        <option value="appendDailyLog">Action: Append note to Daily Note</option>
+                      </select>
+
+                      {macroStepType === 'createRow' && (
+                        <input
+                          type="text"
+                          aria-label="New row title"
+                          value={macroRowTitle}
+                          onChange={(e) => setMacroRowTitle(e.target.value)}
+                          placeholder="Row title…"
+                          className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1"
+                        />
+                      )}
+
+                      {macroStepType === 'updateMatchingRows' && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <select
+                            aria-label="Match property"
+                            value={macroMatchCol}
+                            onChange={(e) => setMacroMatchCol(e.target.value)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1"
+                          >
+                            {db.columns.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                If {c.name}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            aria-label="Match value"
+                            value={macroMatchVal}
+                            onChange={(e) => setMacroMatchVal(e.target.value)}
+                            placeholder="equals…"
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1"
+                          />
+                        </div>
+                      )}
+
+                      {macroStepType !== 'appendDailyLog' ? (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <select
+                            aria-label="Set property"
+                            value={macroTargetCol}
+                            onChange={(e) => setMacroTargetCol(e.target.value)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-1"
+                          >
+                            {db.columns
+                              .filter(
+                                (c) =>
+                                  c.type !== 'title' &&
+                                  c.type !== 'formula' &&
+                                  c.type !== 'rollup' &&
+                                  c.type !== 'createdTime' &&
+                                  c.type !== 'lastEditedTime'
+                              )
+                              .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  Set {c.name}
+                                </option>
+                              ))}
+                          </select>
+                          <input
+                            type="text"
+                            aria-label="Set property value"
+                            value={macroTargetVal}
+                            onChange={(e) => setMacroTargetVal(e.target.value)}
+                            placeholder="value…"
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1"
+                          />
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          aria-label="Daily log text"
+                          value={macroLogText}
+                          onChange={(e) => setMacroLogText(e.target.value)}
+                          placeholder="Daily Note entry text…"
+                          className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1"
+                        />
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={!macroName.trim()}
+                        className="w-full rounded-md bg-[var(--accent)] px-2.5 py-1.5 font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                      >
+                        Add Macro Button
+                      </button>
+                    </form>
+                  </div>
+                </>
+              )}
+            </div>
           )}
 
           {/* Offline Database Automations Popover */}
@@ -2297,11 +2581,37 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
         </div>
       )}
 
+      {/* Quick One-Click Database Macro Buttons Bar */}
+      {!readOnly && (db.macros?.length ?? 0) > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {(db.macros ?? []).map((macro) => (
+            <button
+              key={macro.id}
+              type="button"
+              title={macro.description || `Run macro "${macro.name}"`}
+              onClick={() => runDatabaseMacro(db.id, macro.id)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)] px-2.5 py-1 text-xs font-medium text-[var(--foreground)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--surface-hover)]"
+            >
+              <span>{macro.icon}</span>
+              <span>{macro.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* ===================================================================== */}
-      {/* VIEW 1: TABLE VIEW                                                    */}
+      {/* VIEW 1: TABLE VIEW (Auto-virtualizes beyond 80 rows for 60fps scale)  */}
       {/* ===================================================================== */}
-      {activeView.type === 'table' && (
-        <div className="mt-1 overflow-x-auto">
+      {activeView.type === 'table' && (() => {
+        const shouldVirtualize =
+          !explicitGroupColumn && !activeView.showSubItems && processedRows.length > 80;
+        return (
+        <div
+          onScroll={
+            shouldVirtualize ? (e) => setTableScrollTop(e.currentTarget.scrollTop) : undefined
+          }
+          className={`mt-1 overflow-x-auto ${shouldVirtualize ? 'max-h-[68vh] overflow-y-auto' : ''}`}
+        >
           {!readOnly && visibleSelectedRowIds.length > 0 && (
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 py-1.5 text-xs">
               <span className="font-medium text-[var(--foreground)]">
@@ -2779,6 +3089,35 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
                       </React.Fragment>
                     );
                   });
+                }
+
+                if (shouldVirtualize) {
+                  const ROW_H = 38;
+                  const OVERSCAN = 15;
+                  const VIEWPORT_ROWS = 22;
+                  const startIdx = Math.max(0, Math.floor(tableScrollTop / ROW_H) - OVERSCAN);
+                  const endIdx = Math.min(
+                    processedRows.length,
+                    startIdx + VIEWPORT_ROWS + OVERSCAN * 2
+                  );
+                  const topSpacerH = startIdx * ROW_H;
+                  const bottomSpacerH = Math.max(0, (processedRows.length - endIdx) * ROW_H);
+                  const colSpanAll = visibleTableColumns.length + (readOnly ? 0 : 2);
+                  return (
+                    <>
+                      {topSpacerH > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={colSpanAll} style={{ height: `${topSpacerH}px`, padding: 0 }} />
+                        </tr>
+                      )}
+                      {processedRows.slice(startIdx, endIdx).map((r) => renderTableRow(r, 0))}
+                      {bottomSpacerH > 0 && (
+                        <tr aria-hidden="true">
+                          <td colSpan={colSpanAll} style={{ height: `${bottomSpacerH}px`, padding: 0 }} />
+                        </tr>
+                      )}
+                    </>
+                  );
                 }
 
                 return processedRows.map((r) => renderTableRow(r, 0));
@@ -3329,7 +3668,8 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
             </>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* VIEW 2: KANBAN BOARD VIEW (Drag & Drop + Side-Peek)                   */}
@@ -4224,7 +4564,21 @@ export const DatabaseSurface: React.FC<DatabaseSurfaceProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* VIEW 8: INTAKE FORM VIEW                                              */}
+      {/* VIEW 8: PIVOT TABLE VIEW (2D Cross-Tabulation Matrix)                 */}
+      {/* ===================================================================== */}
+      {activeView.type === 'pivot' && (
+        <div className="mt-3">
+          <PivotView
+            schema={db}
+            view={activeView}
+            rows={processedRows}
+            onOpenRow={(rowId) => setSidePeekPageId(rowId)}
+          />
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 9: INTAKE FORM VIEW                                              */}
       {/* ===================================================================== */}
       {activeView.type === 'form' && (
         <FormView

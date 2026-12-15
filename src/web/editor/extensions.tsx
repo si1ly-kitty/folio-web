@@ -13,6 +13,8 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import katex from 'katex';
 import {
+  ArrowUpRight,
+  BarChart3,
   Bookmark,
   Check,
   ChevronRight,
@@ -25,17 +27,21 @@ import {
   ListTree,
   Mic,
   Pencil,
+  Play,
   Plus,
   Quote,
   RefreshCw,
+  Settings2,
   Sigma,
   Square,
   Table,
   Trash2,
   Ungroup,
   Upload,
+  Zap,
 } from 'lucide-react';
 import type { NotionColor, RichDocNode } from '../types';
+import { getRowCellValue } from '../core/databaseEngine';
 import { parseMermaidDiagram } from '../core/diagramEngine';
 import { NOTION_COLOR_ORDER, NOTION_COLORS } from '../core/palette';
 import { extractPageSections, resolveSectionEmbed } from '../core/sectionTransclusion';
@@ -3226,6 +3232,645 @@ export const PdfEmbedExtension = Node.create({
     return ReactNodeViewRenderer(PdfEmbedNodeView);
   },
 });
+
+// ---------------------------------------------------------------------------
+// 19. Live Cross-Database Rollup Dashboard Block (/dashboard)
+// ---------------------------------------------------------------------------
+const DashboardBlockNodeView: React.FC<NodeViewProps> = ({
+  node,
+  updateAttributes,
+  deleteNode,
+  editor,
+}) => {
+  const { workspace, selectPage } = useWorkspace();
+  const editable = editor.isEditable;
+  const title = (node.attrs.title as string) || 'Live Database Dashboard';
+  const databaseId = (node.attrs.databaseId as string) || '';
+  const metricColumnId = (node.attrs.metricColumnId as string) || '';
+  const groupByColumnId = (node.attrs.groupByColumnId as string) || '';
+  const [configuring, setConfiguring] = useState(false);
+
+  const databases = useMemo(() => Object.values(workspace.databases), [workspace.databases]);
+  const targetDb = useMemo(
+    () => (databaseId ? workspace.databases[databaseId] : undefined) ?? databases[0] ?? null,
+    [databaseId, workspace.databases, databases]
+  );
+
+  const numericCols = useMemo(
+    () =>
+      targetDb
+        ? targetDb.columns.filter(
+            (c) => c.type === 'number' || c.type === 'formula' || c.type === 'rollup'
+          )
+        : [],
+    [targetDb]
+  );
+  const groupCols = useMemo(
+    () =>
+      targetDb
+        ? targetDb.columns.filter(
+            (c) => c.type === 'status' || c.type === 'select' || c.type === 'checkbox'
+          )
+        : [],
+    [targetDb]
+  );
+
+  const effectiveMetricCol =
+    numericCols.find((c) => c.id === metricColumnId) ?? numericCols[0] ?? null;
+  const effectiveGroupCol =
+    groupCols.find((c) => c.id === groupByColumnId) ?? groupCols[0] ?? null;
+
+  const hostPageId = useMemo(() => {
+    if (!targetDb) return null;
+    const host = Object.values(workspace.pages).find(
+      (p) =>
+        p.trashedAt === null &&
+        p.kind === 'database' &&
+        p.dbValues._linkedDatabaseId === targetDb.id
+    );
+    return host?.id ?? null;
+  }, [targetDb, workspace.pages]);
+
+  const stats = useMemo(() => {
+    if (!targetDb) {
+      return {
+        totalRows: 0,
+        completionPct: 0,
+        metricSum: 0,
+        bars: [] as Array<{ label: string; count: number; color: NotionColor }>,
+      };
+    }
+    const rows = Object.values(workspace.pages).filter(
+      (p) => p.trashedAt === null && p.databaseId === targetDb.id
+    );
+    const totalRows = rows.length;
+
+    // Completion percentage: check status column for done/shipped/complete or checkbox column
+    const statusCol = targetDb.columns.find((c) => c.type === 'status');
+    const checkCol = targetDb.columns.find((c) => c.type === 'checkbox');
+    let completed = 0;
+    if (statusCol) {
+      const doneKeys = new Set<string>();
+      for (const o of statusCol.options ?? []) {
+        if (/done|complete|shipped|closed|finished/i.test(o.name)) {
+          doneKeys.add(o.id);
+          doneKeys.add(o.name);
+        }
+      }
+      for (const r of rows) {
+        const val = r.dbValues[statusCol.id];
+        if (typeof val === 'string' && doneKeys.has(val)) completed += 1;
+      }
+    } else if (checkCol) {
+      for (const r of rows) {
+        if (r.dbValues[checkCol.id] === true) completed += 1;
+      }
+    }
+    const completionPct = totalRows > 0 ? Math.round((completed / totalRows) * 100) : 0;
+
+    // Numeric metric sum
+    let metricSum = 0;
+    if (effectiveMetricCol) {
+      for (const r of rows) {
+        const val = getRowCellValue(
+          r,
+          effectiveMetricCol,
+          targetDb.columns,
+          workspace.pages,
+          workspace.databases
+        );
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          metricSum += val;
+        }
+      }
+    }
+
+    // Group breakdown bars
+    const counts = new Map<string, { label: string; count: number; color: NotionColor }>();
+    if (effectiveGroupCol) {
+      if (effectiveGroupCol.type === 'checkbox') {
+        counts.set('true', { label: 'Checked', count: 0, color: 'green' });
+        counts.set('false', { label: 'Unchecked', count: 0, color: 'gray' });
+        for (const r of rows) {
+          const key = r.dbValues[effectiveGroupCol.id] === true ? 'true' : 'false';
+          const bucket = counts.get(key)!;
+          bucket.count += 1;
+        }
+      } else {
+        const optColorByKey = new Map<string, { label: string; color: NotionColor }>();
+        for (const opt of effectiveGroupCol.options ?? []) {
+          counts.set(opt.name, { label: opt.name, count: 0, color: opt.color });
+          optColorByKey.set(opt.id, { label: opt.name, color: opt.color });
+          optColorByKey.set(opt.name, { label: opt.name, color: opt.color });
+        }
+        for (const r of rows) {
+          const raw = r.dbValues[effectiveGroupCol.id];
+          const rawStr = typeof raw === 'string' && raw.trim() ? raw.trim() : '__empty__';
+          const resolved = optColorByKey.get(rawStr);
+          const bucketKey = resolved ? resolved.label : rawStr;
+          const existing = counts.get(bucketKey);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            counts.set(bucketKey, {
+              label: bucketKey === '__empty__' ? 'Unassigned' : bucketKey,
+              count: 1,
+              color: resolved?.color ?? 'gray',
+            });
+          }
+        }
+      }
+    }
+
+    const bars = Array.from(counts.values()).filter((b) => b.count > 0);
+    return { totalRows, completionPct, metricSum, bars };
+  }, [targetDb, workspace.pages, workspace.databases, effectiveMetricCol, effectiveGroupCol]);
+
+  const maxBarCount = Math.max(1, ...stats.bars.map((b) => b.count));
+
+  return (
+    <NodeViewWrapper className="my-3" contentEditable={false}>
+      <div className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)] shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--sidebar-bg)]/60 px-3.5 py-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <BarChart3 className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+            <span className="truncate text-[13px] font-semibold text-[var(--foreground)]">
+              {title}
+            </span>
+            {targetDb && (
+              <span className="rounded bg-[var(--background)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)] border border-[var(--border)]">
+                {targetDb.title}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            {hostPageId && (
+              <button
+                type="button"
+                onClick={() => selectPage(hostPageId)}
+                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              >
+                <span>Open DB</span>
+                <ArrowUpRight className="h-3 w-3" />
+              </button>
+            )}
+            {editable && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Configure dashboard"
+                  onClick={() => setConfiguring((v) => !v)}
+                  className={`rounded p-1 transition-colors ${
+                    configuring
+                      ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                      : 'text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Delete dashboard block"
+                  onClick={deleteNode}
+                  className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[#FDEBEC] hover:text-[#D44C47] dark:hover:bg-[#3A2222]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {configuring && editable && (
+          <div className="grid grid-cols-1 gap-2 border-b border-[var(--border)] bg-[var(--sidebar-bg)]/35 px-3.5 py-2.5 text-xs sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                Dashboard title
+              </span>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => updateAttributes({ title: e.target.value })}
+                className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                Source database
+              </span>
+              <select
+                value={targetDb?.id ?? ''}
+                onChange={(e) =>
+                  updateAttributes({
+                    databaseId: e.target.value,
+                    metricColumnId: '',
+                    groupByColumnId: '',
+                  })
+                }
+                className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+              >
+                {databases.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {numericCols.length > 0 && (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                  KPI Metric column
+                </span>
+                <select
+                  value={effectiveMetricCol?.id ?? ''}
+                  onChange={(e) => updateAttributes({ metricColumnId: e.target.value })}
+                  className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+                >
+                  {numericCols.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {groupCols.length > 0 && (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                  Breakdown group
+                </span>
+                <select
+                  value={effectiveGroupCol?.id ?? ''}
+                  onChange={(e) => updateAttributes({ groupByColumnId: e.target.value })}
+                  className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:outline-none"
+                >
+                  {groupCols.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
+        {!targetDb ? (
+          <div className="px-4 py-6 text-center text-xs text-[var(--muted-foreground)]">
+            Create a database to display live rollup metrics here.
+          </div>
+        ) : (
+          <div className="p-3.5 space-y-3.5">
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)]/40 px-3 py-2">
+                <div className="text-[11px] text-[var(--muted-foreground)]">Total items</div>
+                <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-[var(--foreground)]">
+                  {stats.totalRows}
+                </div>
+              </div>
+              <div className="rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)]/40 px-3 py-2">
+                <div className="text-[11px] text-[var(--muted-foreground)]">Completion</div>
+                <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-[var(--foreground)]">
+                  {stats.completionPct}%
+                </div>
+              </div>
+              <div className="rounded-md border border-[var(--border)] bg-[var(--sidebar-bg)]/40 px-3 py-2">
+                <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                  {effectiveMetricCol ? `Sum ${effectiveMetricCol.name}` : 'Metric'}
+                </div>
+                <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-[var(--foreground)]">
+                  {effectiveMetricCol
+                    ? Math.round(stats.metricSum * 100) / 100
+                    : '—'}
+                </div>
+              </div>
+            </div>
+
+            {stats.bars.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
+                  Breakdown by {effectiveGroupCol?.name ?? 'Group'}
+                </div>
+                {stats.bars.map((bar) => {
+                  const pct = Math.round((bar.count / maxBarCount) * 100);
+                  const style = NOTION_COLORS[bar.color] ?? NOTION_COLORS.blue;
+                  return (
+                    <div key={bar.label} className="flex items-center gap-2 text-xs">
+                      <span className="w-28 shrink-0 truncate text-[var(--foreground)]">
+                        {bar.label}
+                      </span>
+                      <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[var(--surface-hover)]">
+                        <div
+                          className={`h-full rounded-full transition-all ${style.dotClass}`}
+                          style={{ width: `${Math.max(4, pct)}%` }}
+                        />
+                      </div>
+                      <span className="w-8 shrink-0 text-right font-mono text-[11px] tabular-nums text-[var(--muted-foreground)]">
+                        {bar.count}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const DashboardBlockExtension = Node.create({
+  name: 'dashboardBlock',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      title: { default: 'Live Database Dashboard' },
+      databaseId: { default: '' },
+      metricColumnId: { default: '' },
+      groupByColumnId: { default: '' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="dashboard-block"]',
+        getAttrs: (el) => {
+          const dom = el as HTMLElement;
+          return {
+            title: dom.getAttribute('data-title') || 'Live Database Dashboard',
+            databaseId: dom.getAttribute('data-database-id') || '',
+            metricColumnId: dom.getAttribute('data-metric-col') || '',
+            groupByColumnId: dom.getAttribute('data-group-col') || '',
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'div',
+      mergeAttributes({
+        'data-type': 'dashboard-block',
+        'data-title': HTMLAttributes.title || 'Live Database Dashboard',
+        'data-database-id': HTMLAttributes.databaseId || '',
+        'data-metric-col': HTMLAttributes.metricColumnId || '',
+        'data-group-col': HTMLAttributes.groupByColumnId || '',
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(DashboardBlockNodeView);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 20. Inline Action Macro Button Block (/button)
+// ---------------------------------------------------------------------------
+const ActionButtonNodeView: React.FC<NodeViewProps> = ({
+  node,
+  updateAttributes,
+  deleteNode,
+  editor,
+}) => {
+  const { workspace, runDatabaseMacro, quickCaptureToWorkspace, showToast } = useWorkspace();
+  const editable = editor.isEditable;
+  const label = (node.attrs.label as string) || 'Log Quick Update';
+  const icon = (node.attrs.icon as string) || '⚡';
+  const actionKind = ((node.attrs.actionKind as string) === 'runMacro' ? 'runMacro' : 'dailyLog') as
+    | 'runMacro'
+    | 'dailyLog';
+  const databaseId = (node.attrs.databaseId as string) || '';
+  const macroId = (node.attrs.macroId as string) || '';
+  const logText = (node.attrs.logText as string) || '';
+
+  const [configuring, setConfiguring] = useState(false);
+  const [justRan, setJustRan] = useState(false);
+
+  const databases = useMemo(() => Object.values(workspace.databases), [workspace.databases]);
+  const selectedDb =
+    (databaseId ? workspace.databases[databaseId] : undefined) ?? databases[0] ?? null;
+  const dbMacros = selectedDb?.macros ?? [];
+  const selectedMacro =
+    dbMacros.find((m) => m.id === macroId) ?? dbMacros[0] ?? null;
+
+  const handleRun = () => {
+    if (actionKind === 'runMacro') {
+      if (!selectedDb || !selectedMacro) {
+        showToast('Configure a database macro first');
+        if (editable) setConfiguring(true);
+        return;
+      }
+      runDatabaseMacro(selectedDb.id, selectedMacro.id);
+    } else {
+      const note = logText.trim() || `${label} (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
+      quickCaptureToWorkspace({ mode: 'note', text: note });
+    }
+    setJustRan(true);
+    window.setTimeout(() => setJustRan(false), 1400);
+  };
+
+  return (
+    <NodeViewWrapper className="my-2.5" contentEditable={false}>
+      <div className="inline-flex max-w-full flex-col gap-2">
+        <div className="group/btn inline-flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleRun}
+            className="inline-flex items-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--sidebar-bg)] px-3 py-1.5 text-[13px] font-medium text-[var(--foreground)] shadow-2xs transition-colors hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] active:scale-[0.99]"
+          >
+            <span className="text-sm leading-none">{icon}</span>
+            <span>{label}</span>
+            {justRan ? (
+              <Check className="h-3.5 w-3.5 text-[#448361]" />
+            ) : (
+              <Play className="h-3 w-3 text-[var(--accent)]" />
+            )}
+          </button>
+          {editable && (
+            <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/btn:opacity-100 focus-within:opacity-100">
+              <button
+                type="button"
+                aria-label="Configure action button"
+                onClick={() => setConfiguring((v) => !v)}
+                className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-hover)] hover:text-[var(--foreground)]"
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Delete action button"
+                onClick={deleteNode}
+                className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[#FDEBEC] hover:text-[#D44C47] dark:hover:bg-[#3A2222]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {configuring && editable && (
+          <div className="w-[340px] max-w-full space-y-2 rounded-lg border border-[var(--border)] bg-[var(--popover-bg)] p-3 text-xs shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--foreground)]">
+                <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Action Button Settings
+              </span>
+              <button
+                type="button"
+                onClick={() => setConfiguring(false)}
+                className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+              >
+                Done
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={icon}
+                onChange={(e) => updateAttributes({ icon: e.target.value.slice(0, 4) || '⚡' })}
+                aria-label="Button icon"
+                className="w-12 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-center text-xs"
+              />
+              <input
+                type="text"
+                value={label}
+                onChange={(e) => updateAttributes({ label: e.target.value })}
+                placeholder="Button label..."
+                className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-1 rounded bg-[var(--sidebar-bg)] p-0.5">
+              <button
+                type="button"
+                onClick={() => updateAttributes({ actionKind: 'dailyLog' })}
+                className={`rounded py-1 text-[11px] font-medium ${
+                  actionKind === 'dailyLog'
+                    ? 'bg-[var(--background)] text-[var(--foreground)] shadow-2xs'
+                    : 'text-[var(--muted-foreground)]'
+                }`}
+              >
+                Log to Daily Note
+              </button>
+              <button
+                type="button"
+                onClick={() => updateAttributes({ actionKind: 'runMacro' })}
+                className={`rounded py-1 text-[11px] font-medium ${
+                  actionKind === 'runMacro'
+                    ? 'bg-[var(--background)] text-[var(--foreground)] shadow-2xs'
+                    : 'text-[var(--muted-foreground)]'
+                }`}
+              >
+                Run DB Macro
+              </button>
+            </div>
+            {actionKind === 'dailyLog' ? (
+              <input
+                type="text"
+                value={logText}
+                onChange={(e) => updateAttributes({ logText: e.target.value })}
+                placeholder="Text to append to today's Daily Note..."
+                className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            ) : (
+              <div className="space-y-1.5">
+                <select
+                  value={selectedDb?.id ?? ''}
+                  onChange={(e) =>
+                    updateAttributes({ databaseId: e.target.value, macroId: '' })
+                  }
+                  className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)]"
+                >
+                  {databases.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.title}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={selectedMacro?.id ?? ''}
+                  onChange={(e) => updateAttributes({ macroId: e.target.value })}
+                  className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs text-[var(--foreground)]"
+                >
+                  {dbMacros.length === 0 ? (
+                    <option value="">No macros on this database</option>
+                  ) : (
+                    dbMacros.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.icon} {m.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </NodeViewWrapper>
+  );
+};
+
+export const ActionButtonExtension = Node.create({
+  name: 'actionButton',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      label: { default: 'Log Quick Update' },
+      icon: { default: '⚡' },
+      actionKind: { default: 'dailyLog' },
+      databaseId: { default: '' },
+      macroId: { default: '' },
+      logText: { default: '' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-type="action-button"]',
+        getAttrs: (el) => {
+          const dom = el as HTMLElement;
+          return {
+            label: dom.getAttribute('data-label') || 'Log Quick Update',
+            icon: dom.getAttribute('data-icon') || '⚡',
+            actionKind: dom.getAttribute('data-action-kind') || 'dailyLog',
+            databaseId: dom.getAttribute('data-database-id') || '',
+            macroId: dom.getAttribute('data-macro-id') || '',
+            logText: dom.getAttribute('data-log-text') || '',
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'div',
+      mergeAttributes({
+        'data-type': 'action-button',
+        'data-label': HTMLAttributes.label || 'Log Quick Update',
+        'data-icon': HTMLAttributes.icon || '⚡',
+        'data-action-kind': HTMLAttributes.actionKind || 'dailyLog',
+        'data-database-id': HTMLAttributes.databaseId || '',
+        'data-macro-id': HTMLAttributes.macroId || '',
+        'data-log-text': HTMLAttributes.logText || '',
+      }),
+    ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(ActionButtonNodeView);
+  },
+});
+
 
 
 

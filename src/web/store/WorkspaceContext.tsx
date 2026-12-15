@@ -1,6 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  CustomCssSnippet,
+  CustomSlashCommand,
   DatabaseAutomationRule,
+  DatabaseButtonMacro,
   DatabaseColumn,
   DatabaseRowTemplate,
   DatabaseSchema,
@@ -14,14 +17,21 @@ import type {
   SyncedBlockRecord,
   ThemeMode,
   ThemePreset,
+  WorkspaceBackupEntry,
   WorkspaceData,
 } from '../types';
 import { applyDatabaseAutomations } from '../core/automationEngine';
 import type { BulkImportResult } from '../core/bulkImporter';
 import { reviewFlashcardSM2, type SM2Quality } from '../core/flashcardEngine';
 import { createSnapshotFromPage, savePageSnapshot } from '../core/historyEngine';
+import { executeDatabaseMacro } from '../core/macroEngine';
 import { extractWikilinkTargets, importMarkdownToPageDraft } from '../core/markdownCodec';
 import { createSeedWorkspace } from '../core/seedWorkspace';
+import {
+  compileEnabledCssSnippets,
+  normalizeCustomSlashCommand,
+  STARTER_CSS_SNIPPETS,
+} from '../core/snippetSandbox';
 import { formatLocalIsoDate, toggleTaskInDoc } from '../core/taskHubEngine';
 import {
   isQtDesktopEnvironment,
@@ -48,6 +58,7 @@ import {
   restoreAssetsFromBackup,
   saveEncryptedVaultEnvelope,
   savePersistedSyncDirHandle,
+  saveRotatedBackupSnapshot,
   saveWorkspaceDeltaToIndexedDb,
   saveWorkspaceToIndexedDb,
   syncWorkspaceToDirectory,
@@ -199,6 +210,9 @@ export interface WorkspaceActionsValue {
   addDatabaseAutomation: (databaseId: string, rule: Omit<DatabaseAutomationRule, 'id'>) => string;
   toggleDatabaseAutomation: (databaseId: string, ruleId: string) => void;
   deleteDatabaseAutomation: (databaseId: string, ruleId: string) => void;
+  runDatabaseMacro: (databaseId: string, macroId: string) => void;
+  addDatabaseMacro: (databaseId: string, macro: Omit<DatabaseButtonMacro, 'id'>) => string;
+  deleteDatabaseMacro: (databaseId: string, macroId: string) => void;
   addDatabaseSubItem: (databaseId: string, parentRowId: string, title?: string) => string;
   updateRowDependencies: (rowId: string, blockedByRowIds: string[]) => void;
   toggleWorkspaceTask: (
@@ -207,11 +221,29 @@ export interface WorkspaceActionsValue {
     nextChecked: boolean,
     rescheduleRecurring?: boolean
   ) => void;
+  quickCaptureToWorkspace: (opts: {
+    text: string;
+    mode: 'note' | 'task';
+    targetPageId?: string | null;
+    dueDate?: string;
+    recurrence?: '' | 'daily' | 'weekly' | 'monthly';
+  }) => string;
+  setScratchpadText: (text: string) => void;
+  convertScratchpadToPage: (title?: string) => string | null;
+  addCssSnippet: (snippet: Omit<CustomCssSnippet, 'id' | 'updatedAt'>) => string;
+  updateCssSnippet: (snippetId: string, patch: Partial<CustomCssSnippet>) => void;
+  deleteCssSnippet: (snippetId: string) => void;
+  resetStarterCssSnippets: () => void;
+  addCustomCommand: (cmd: Omit<CustomSlashCommand, 'id' | 'updatedAt'>) => string;
+  deleteCustomCommand: (commandId: string) => void;
+  setAutoBackupEnabled: (enabled: boolean) => void;
+  takeManualBackupSnapshot: () => Promise<WorkspaceBackupEntry>;
+  restoreBackupSnapshot: (entry: WorkspaceBackupEntry) => Promise<void>;
   reviewFlashcard: (cardId: string, quality: SM2Quality) => void;
   resetFlashcardProgress: () => void;
   createSyncedBlock: (title?: string, initialMarkdown?: string) => string;
   updateSyncedBlock: (syncId: string, patch: Partial<Pick<SyncedBlockRecord, 'title' | 'markdown'>>) => void;
-  openOrCreateDailyNote: (dateIso?: string) => string;
+  openOrCreateDailyNote: (dateIso?: string, opts?: { navigate?: boolean }) => string;
   savePageSnapshotNow: (pageId: string, label?: string) => Promise<PageSnapshot | null>;
   restorePageSnapshot: (pageId: string, snapshot: PageSnapshot) => void;
   importBulkResult: (result: BulkImportResult) => void;
@@ -235,6 +267,7 @@ export interface WorkspaceActionsValue {
   flushPersistenceNow: (notify?: boolean) => Promise<void>;
   registerFlushHook: (fn: () => void) => () => void;
   getAllActivePages: () => PageRecord[];
+  getCustomCommands: () => CustomSlashCommand[];
   showToast: (message: string, action?: { label: string; onClick: () => void }) => void;
 }
 
@@ -426,6 +459,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       prev.writingGoalWords !== current.writingGoalWords ||
       prev.flashcardProgress !== current.flashcardProgress ||
       prev.dailyActivity !== current.dailyActivity ||
+      prev.cssSnippets !== current.cssSnippets ||
+      prev.customCommands !== current.customCommands ||
+      prev.scratchpadText !== current.scratchpadText ||
+      prev.autoBackupEnabled !== current.autoBackupEnabled ||
       prev.workspaceName !== current.workspaceName ||
       prev.version !== current.version;
 
@@ -457,6 +494,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           writingGoalWords: current.writingGoalWords ?? 500,
           flashcardProgress: current.flashcardProgress ?? {},
           dailyActivity: current.dailyActivity ?? {},
+          cssSnippets: current.cssSnippets ?? [],
+          customCommands: current.customCommands ?? [],
+          scratchpadText: current.scratchpadText ?? '',
+          autoBackupEnabled: current.autoBackupEnabled !== false,
         },
       },
       current
@@ -666,6 +707,35 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     void qtNotifyThemeChanged(resolvedDark);
   }, [resolvedDark, workspace.themeMode, themePreset, workspace.accentColor]);
+
+  // Sync sanitized offline Custom CSS snippets safely via textContent (never innerHTML)
+  useEffect(() => {
+    const compiled = compileEnabledCssSnippets(workspace.cssSnippets);
+    const styleId = 'folio-custom-css';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!compiled) {
+      if (styleEl) styleEl.remove();
+      return;
+    }
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = compiled;
+  }, [workspace.cssSnippets]);
+
+  // Automatic local backup rotation (throttled to at most once every 5 minutes on edits)
+  const lastAutoBackupAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    if (vaultLockedRef.current || vaultPassphraseRef.current) return;
+    if (workspace.autoBackupEnabled === false) return;
+    const now = Date.now();
+    if (now - lastAutoBackupAtRef.current < 5 * 60 * 1000) return;
+    lastAutoBackupAtRef.current = now;
+    void saveRotatedBackupSnapshot(workspace, 'auto');
+  }, [workspace]);
 
   // Update browser tab title dynamically
   const activePage = workspace.pages[workspace.activePageId] ?? null;
@@ -1833,6 +1903,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const groupCol = db.columns.find((c) => c.type === 'status' || c.type === 'select');
         const dateCol = db.columns.find((c) => c.type === 'date');
         const numCol = db.columns.find((c) => c.type === 'number');
+        const groupCols = db.columns.filter(
+          (c) => c.type === 'status' || c.type === 'select' || c.type === 'multiSelect'
+        );
         const defaultName =
           name ||
           (type === 'table'
@@ -1847,6 +1920,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ? 'Timeline'
             : type === 'chart'
             ? 'Chart'
+            : type === 'pivot'
+            ? 'Pivot'
+            : type === 'form'
+            ? 'Form'
             : 'Calendar');
         const newView: DatabaseView = {
           id: viewId,
@@ -1860,8 +1937,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           chartGroupByColumnId: type === 'chart' ? groupCol?.id : undefined,
           chartMetricColumnId: type === 'chart' ? numCol?.id : undefined,
           chartMetricAggregation: type === 'chart' ? (numCol ? 'sum' : 'count') : undefined,
+          pivotRowColumnId: type === 'pivot' ? groupCols[0]?.id ?? groupCol?.id : undefined,
+          pivotColColumnId:
+            type === 'pivot' ? groupCols[1]?.id ?? groupCols[0]?.id ?? groupCol?.id : undefined,
+          pivotMetricColumnId: type === 'pivot' ? numCol?.id : undefined,
+          pivotAggregation: type === 'pivot' ? (numCol ? 'sum' : 'count') : undefined,
           visiblePropertyIds:
-            type === 'table'
+            type === 'table' || type === 'form'
               ? db.columns.map((c) => c.id)
               : db.columns.filter((c) => c.id !== 'title').slice(0, 3).map((c) => c.id),
           aggregations: type === 'table' ? { title: 'count' } : undefined,
@@ -2078,7 +2160,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const openOrCreateDailyNote = useCallback(
-    (dateIso?: string): string => {
+    (dateIso?: string, opts?: { navigate?: boolean }): string => {
+      const shouldNavigate = opts?.navigate !== false;
       const targetIso =
         dateIso ??
         (() => {
@@ -2102,9 +2185,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (existingNote) {
           createdId = existingNote.id;
           existed = true;
-          return prev.activePageId === existingNote.id
-            ? prev
-            : { ...prev, activePageId: existingNote.id };
+          if (!shouldNavigate || prev.activePageId === existingNote.id) {
+            return prev;
+          }
+          return { ...prev, activePageId: existingNote.id };
         }
 
         const nextPages = { ...prev.pages };
@@ -2237,11 +2321,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return {
           ...prev,
           pages: nextPages,
-          activePageId: noteId,
+          activePageId: shouldNavigate ? noteId : prev.activePageId,
         };
-      }, true);
+      }, shouldNavigate);
 
-      if (createdId) {
+      if (createdId && shouldNavigate) {
         setSidePeekPageId(null);
         pushNavHistory(createdId);
         if (!existed) {
@@ -2840,6 +2924,342 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [commitWorkspace]
   );
 
+  const quickCaptureToWorkspace = useCallback(
+    (opts: {
+      text: string;
+      mode: 'note' | 'task';
+      targetPageId?: string | null;
+      dueDate?: string;
+      recurrence?: '' | 'daily' | 'weekly' | 'monthly';
+    }): string => {
+      const raw = opts.text.trim();
+      if (!raw) return latestWorkspaceRef.current.activePageId;
+
+      const targetId =
+        opts.targetPageId && latestWorkspaceRef.current.pages[opts.targetPageId]?.trashedAt === null
+          ? opts.targetPageId
+          : openOrCreateDailyNote(undefined, { navigate: false });
+
+      const suffixParts: string[] = [];
+      if (opts.mode === 'task' && opts.dueDate) suffixParts.push(`@${opts.dueDate}`);
+      if (opts.mode === 'task' && opts.recurrence) suffixParts.push(`@${opts.recurrence}`);
+      const fullText = suffixParts.length > 0 ? `${raw} ${suffixParts.join(' ')}` : raw;
+
+      const appendedNode: RichDocNode =
+        opts.mode === 'task'
+          ? {
+              type: 'taskList',
+              content: [
+                {
+                  type: 'taskItem',
+                  attrs: { checked: false },
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: fullText }] }],
+                },
+              ],
+            }
+          : {
+              type: 'paragraph',
+              content: [{ type: 'text', text: fullText }],
+            };
+
+      commitWorkspace((prev) => {
+        const page = prev.pages[targetId];
+        if (!page) return prev;
+        const existingContent = Array.isArray(page.content?.content) ? page.content.content : [];
+        const todayKey = formatLocalIsoDate(new Date());
+        return {
+          ...prev,
+          pages: {
+            ...prev.pages,
+            [targetId]: {
+              ...page,
+              content: {
+                type: 'doc',
+                content: [...existingContent, appendedNode],
+              },
+              updatedAt: Date.now(),
+            },
+          },
+          dailyActivity: {
+            ...(prev.dailyActivity ?? {}),
+            [todayKey]: ((prev.dailyActivity ?? {})[todayKey] ?? 0) + 1,
+          },
+        };
+      }, true);
+
+      const targetTitle = latestWorkspaceRef.current.pages[targetId]?.title || 'Daily Note';
+      showToast(
+        opts.mode === 'task'
+          ? `Task captured to "${targetTitle}"`
+          : `Captured to "${targetTitle}"`,
+        { label: 'Open', onClick: () => selectPage(targetId) }
+      );
+      return targetId;
+    },
+    [commitWorkspace, openOrCreateDailyNote, selectPage, showToast]
+  );
+
+  const setScratchpadText = useCallback(
+    (text: string) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        scratchpadText: text.slice(0, 50_000),
+      }), false);
+    },
+    [commitWorkspace]
+  );
+
+  const convertScratchpadToPage = useCallback(
+    (title?: string): string | null => {
+      const text = (latestWorkspaceRef.current.scratchpadText ?? '').trim();
+      if (!text) return null;
+      const pageTitle = (title || `Scratchpad ${formatLocalIsoDate(new Date())}`).trim();
+      const draft = importMarkdownToPageDraft(`${pageTitle}.md`, text);
+      const newPageId = makeId('page');
+      const now = Date.now();
+      commitWorkspace((prev) => {
+        const rootSiblings = Object.values(prev.pages).filter(
+          (p) => p.trashedAt === null && p.databaseId === null && p.parentId === null
+        );
+        const page: PageRecord = {
+          id: newPageId,
+          parentId: null,
+          databaseId: null,
+          kind: 'page',
+          title: pageTitle,
+          icon: '📝',
+          cover: null,
+          favorite: false,
+          locked: false,
+          fontStyle: 'default',
+          smallText: false,
+          fullWidth: false,
+          pageProperties: draft.pageProperties ?? [],
+          dbValues: {},
+          content: draft.content,
+          trashedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          order: rootSiblings.length,
+        };
+        return {
+          ...prev,
+          pages: { ...prev.pages, [newPageId]: page },
+          activePageId: newPageId,
+        };
+      }, true);
+      setSidePeekPageId(null);
+      pushNavHistory(newPageId);
+      showToast(`Created "${pageTitle}" from Scratchpad`);
+      return newPageId;
+    },
+    [commitWorkspace, pushNavHistory, showToast]
+  );
+
+  const addCssSnippet = useCallback(
+    (snippet: Omit<CustomCssSnippet, 'id' | 'updatedAt'>): string => {
+      const id = makeId('css');
+      const now = Date.now();
+      commitWorkspace((prev) => ({
+        ...prev,
+        cssSnippets: [
+          ...(prev.cssSnippets ?? []),
+          { ...snippet, id, updatedAt: now },
+        ],
+      }), true);
+      showToast(`CSS snippet "${snippet.name}" added`);
+      return id;
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const updateCssSnippet = useCallback(
+    (snippetId: string, patch: Partial<CustomCssSnippet>) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        cssSnippets: (prev.cssSnippets ?? []).map((s) =>
+          s.id === snippetId ? { ...s, ...patch, updatedAt: Date.now() } : s
+        ),
+      }), false);
+    },
+    [commitWorkspace]
+  );
+
+  const deleteCssSnippet = useCallback(
+    (snippetId: string) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        cssSnippets: (prev.cssSnippets ?? []).filter((s) => s.id !== snippetId),
+      }), true);
+      showToast('CSS snippet deleted');
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const resetStarterCssSnippets = useCallback(() => {
+    commitWorkspace((prev) => {
+      const existingIds = new Set((prev.cssSnippets ?? []).map((s) => s.id));
+      const missing = STARTER_CSS_SNIPPETS.filter((s) => !existingIds.has(s.id)).map((s) => ({
+        ...s,
+      }));
+      return {
+        ...prev,
+        cssSnippets: [...(prev.cssSnippets ?? []), ...missing],
+      };
+    }, true);
+    showToast('Starter CSS snippets restored');
+  }, [commitWorkspace, showToast]);
+
+  const addCustomCommand = useCallback(
+    (cmd: Omit<CustomSlashCommand, 'id' | 'updatedAt'>): string => {
+      const normalized = normalizeCustomSlashCommand(cmd);
+      commitWorkspace((prev) => ({
+        ...prev,
+        customCommands: [...(prev.customCommands ?? []), normalized],
+      }), true);
+      showToast(`Slash command "/${normalized.command}" saved`);
+      return normalized.id;
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const deleteCustomCommand = useCallback(
+    (commandId: string) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        customCommands: (prev.customCommands ?? []).filter((c) => c.id !== commandId),
+      }), true);
+      showToast('Custom command removed');
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const runDatabaseMacro = useCallback(
+    (databaseId: string, macroId: string) => {
+      const current = latestWorkspaceRef.current;
+      const db = current.databases[databaseId];
+      const macro = db?.macros?.find((m) => m.id === macroId);
+      if (!db || !macro) return;
+
+      const result = executeDatabaseMacro(macro, current, databaseId);
+      commitWorkspace((prev) => {
+        const res = executeDatabaseMacro(macro, prev, databaseId);
+        const todayKey = formatLocalIsoDate(new Date());
+        return {
+          ...prev,
+          pages: res.pages,
+          databases: res.databases,
+          dailyActivity: {
+            ...(prev.dailyActivity ?? {}),
+            [todayKey]: ((prev.dailyActivity ?? {})[todayKey] ?? 0) + 1,
+          },
+        };
+      }, true);
+
+      if (result.dailyLogLines.length > 0) {
+        const dailyId = openOrCreateDailyNote(undefined, { navigate: false });
+        const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        commitWorkspace((prev) => {
+          const daily = prev.pages[dailyId];
+          if (!daily) return prev;
+          const existing = Array.isArray(daily.content?.content) ? daily.content.content : [];
+          const logNodes: RichDocNode[] = result.dailyLogLines.map((line) => ({
+            type: 'paragraph',
+            content: [{ type: 'text', text: `[${stamp}] ${line}` }],
+          }));
+          return {
+            ...prev,
+            pages: {
+              ...prev.pages,
+              [dailyId]: {
+                ...daily,
+                content: { type: 'doc', content: [...existing, ...logNodes] },
+                updatedAt: Date.now(),
+              },
+            },
+          };
+        }, false);
+      }
+
+      showToast(result.summary, { label: 'Undo', onClick: undoWorkspace });
+    },
+    [commitWorkspace, openOrCreateDailyNote, showToast, undoWorkspace]
+  );
+
+  const addDatabaseMacro = useCallback(
+    (databaseId: string, macro: Omit<DatabaseButtonMacro, 'id'>): string => {
+      const id = makeId('macro');
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        if (!db) return prev;
+        return {
+          ...prev,
+          databases: {
+            ...prev.databases,
+            [databaseId]: {
+              ...db,
+              macros: [...(db.macros ?? []), { ...macro, id }],
+            },
+          },
+        };
+      }, true);
+      showToast(`Macro button "${macro.name}" created`);
+      return id;
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const deleteDatabaseMacro = useCallback(
+    (databaseId: string, macroId: string) => {
+      commitWorkspace((prev) => {
+        const db = prev.databases[databaseId];
+        if (!db) return prev;
+        return {
+          ...prev,
+          databases: {
+            ...prev.databases,
+            [databaseId]: {
+              ...db,
+              macros: (db.macros ?? []).filter((m) => m.id !== macroId),
+            },
+          },
+        };
+      }, true);
+      showToast('Macro button removed');
+    },
+    [commitWorkspace, showToast]
+  );
+
+  const setAutoBackupEnabled = useCallback(
+    (enabled: boolean) => {
+      commitWorkspace((prev) => ({
+        ...prev,
+        autoBackupEnabled: enabled,
+      }), false);
+    },
+    [commitWorkspace]
+  );
+
+  const takeManualBackupSnapshot = useCallback(async (): Promise<WorkspaceBackupEntry> => {
+    const entry = await saveRotatedBackupSnapshot(latestWorkspaceRef.current, 'manual');
+    showToast('Local backup snapshot saved');
+    return entry;
+  }, [showToast]);
+
+  const restoreBackupSnapshot = useCallback(
+    async (entry: WorkspaceBackupEntry): Promise<void> => {
+      await saveRotatedBackupSnapshot(latestWorkspaceRef.current, 'pre-restore');
+      const parsed = parseWorkspaceBackupImport(entry.payloadJson);
+      await importWorkspaceData(parsed.workspace, parsed.assets);
+      showToast('Restored workspace from local backup');
+    },
+    [importWorkspaceData, showToast]
+  );
+
+  const getCustomCommands = useCallback((): CustomSlashCommand[] => {
+    return latestWorkspaceRef.current.customCommands ?? [];
+  }, []);
+
   const actionsValue = useMemo<WorkspaceActionsValue>(
     () => ({
       setSidePeekPageId,
@@ -2878,9 +3298,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       addDatabaseAutomation,
       toggleDatabaseAutomation,
       deleteDatabaseAutomation,
+      runDatabaseMacro,
+      addDatabaseMacro,
+      deleteDatabaseMacro,
       addDatabaseSubItem,
       updateRowDependencies,
       toggleWorkspaceTask,
+      quickCaptureToWorkspace,
+      setScratchpadText,
+      convertScratchpadToPage,
+      addCssSnippet,
+      updateCssSnippet,
+      deleteCssSnippet,
+      resetStarterCssSnippets,
+      addCustomCommand,
+      deleteCustomCommand,
+      setAutoBackupEnabled,
+      takeManualBackupSnapshot,
+      restoreBackupSnapshot,
       reviewFlashcard,
       resetFlashcardProgress,
       createSyncedBlock,
@@ -2906,6 +3341,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       flushPersistenceNow,
       registerFlushHook,
       getAllActivePages,
+      getCustomCommands,
       showToast,
     }),
     [
@@ -2944,9 +3380,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       addDatabaseAutomation,
       toggleDatabaseAutomation,
       deleteDatabaseAutomation,
+      runDatabaseMacro,
+      addDatabaseMacro,
+      deleteDatabaseMacro,
       addDatabaseSubItem,
       updateRowDependencies,
       toggleWorkspaceTask,
+      quickCaptureToWorkspace,
+      setScratchpadText,
+      convertScratchpadToPage,
+      addCssSnippet,
+      updateCssSnippet,
+      deleteCssSnippet,
+      resetStarterCssSnippets,
+      addCustomCommand,
+      deleteCustomCommand,
+      setAutoBackupEnabled,
+      takeManualBackupSnapshot,
+      restoreBackupSnapshot,
       reviewFlashcard,
       resetFlashcardProgress,
       createSyncedBlock,
@@ -2972,6 +3423,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       flushPersistenceNow,
       registerFlushHook,
       getAllActivePages,
+      getCustomCommands,
       showToast,
     ]
   );

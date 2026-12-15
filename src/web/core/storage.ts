@@ -1,5 +1,7 @@
 import type {
   CanvasState,
+  CustomCssSnippet,
+  CustomSlashCommand,
   DatabaseSchema,
   FlashcardReviewState,
   PageRecord,
@@ -7,6 +9,7 @@ import type {
   SyncedBlockRecord,
   ThemeMode,
   ThemePreset,
+  WorkspaceBackupEntry,
   WorkspaceData,
 } from '../types';
 import type { EncryptedVaultEnvelope } from './vaultCrypto';
@@ -34,6 +37,9 @@ const LS_FALLBACK_KEY = 'folio_offline_workspace_v1';
 const LS_ENCRYPTED_VAULT_KEY = 'folio_encrypted_vault_v1';
 const ENCRYPTED_VAULT_META_KEY = 'encrypted_vault';
 const SYNCED_BLOCKS_META_KEY = 'synced_blocks';
+const BACKUP_RING_META_KEY = 'backup_ring_v1';
+const LS_BACKUP_RING_KEY = 'folio_backup_ring_v1';
+const MAX_ROTATED_BACKUPS = 8;
 const SYNC_HANDLE_KEY = 'sync_dir_handle';
 const SYNC_MANIFEST_FILE = '.folio-sync-manifest.json';
 
@@ -49,6 +55,10 @@ export interface WorkspaceMetaRecord {
   writingGoalWords?: number;
   flashcardProgress?: Record<string, FlashcardReviewState>;
   dailyActivity?: Record<string, number>;
+  cssSnippets?: CustomCssSnippet[];
+  customCommands?: CustomSlashCommand[];
+  scratchpadText?: string;
+  autoBackupEnabled?: boolean;
 }
 
 export interface DirtyWorkspaceDelta {
@@ -188,6 +198,10 @@ export async function loadWorkspaceFromIndexedDb(): Promise<WorkspaceData | null
         writingGoalWords: meta.writingGoalWords ?? 500,
         flashcardProgress: meta.flashcardProgress ?? {},
         dailyActivity: meta.dailyActivity ?? {},
+        cssSnippets: Array.isArray(meta.cssSnippets) ? meta.cssSnippets : [],
+        customCommands: Array.isArray(meta.customCommands) ? meta.customCommands : [],
+        scratchpadText: typeof meta.scratchpadText === 'string' ? meta.scratchpadText : '',
+        autoBackupEnabled: meta.autoBackupEnabled !== false,
         pages,
         databases,
         syncedBlocks: syncedBlocks ?? {},
@@ -257,6 +271,10 @@ export async function saveWorkspaceToIndexedDb(workspace: WorkspaceData): Promis
       writingGoalWords: workspace.writingGoalWords ?? 500,
       flashcardProgress: workspace.flashcardProgress ?? {},
       dailyActivity: workspace.dailyActivity ?? {},
+      cssSnippets: workspace.cssSnippets ?? [],
+      customCommands: workspace.customCommands ?? [],
+      scratchpadText: workspace.scratchpadText ?? '',
+      autoBackupEnabled: workspace.autoBackupEnabled !== false,
     };
     metaStore.put(meta, 'workspace');
     if (workspace.syncedBlocks) {
@@ -1078,6 +1096,7 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
       rowIds: Array.isArray(rawDb.rowIds) ? rawDb.rowIds : [],
       templates: Array.isArray(rawDb.templates) ? rawDb.templates : undefined,
       automations: Array.isArray(rawDb.automations) ? rawDb.automations : undefined,
+      macros: Array.isArray(rawDb.macros) ? rawDb.macros : undefined,
     };
   }
 
@@ -1133,6 +1152,10 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
       typeof parsed.writingGoalWords === 'number' && parsed.writingGoalWords >= 50
         ? Math.min(50000, Math.round(parsed.writingGoalWords))
         : 500,
+    cssSnippets: Array.isArray(parsed.cssSnippets) ? parsed.cssSnippets : [],
+    customCommands: Array.isArray(parsed.customCommands) ? parsed.customCommands : [],
+    scratchpadText: typeof parsed.scratchpadText === 'string' ? parsed.scratchpadText : '',
+    autoBackupEnabled: parsed.autoBackupEnabled !== false,
   };
 
   const assets = isPlainRecord(parsed.assets)
@@ -1144,4 +1167,85 @@ export function parseWorkspaceBackupImport(rawText: string): ParsedWorkspaceBack
 
 export function validateWorkspaceJsonImport(rawText: string): WorkspaceData {
   return parseWorkspaceBackupImport(rawText).workspace;
+}
+
+/**
+ * Automatic Local Backup Rotation Ring:
+ * Maintains up to MAX_ROTATED_BACKUPS (8) timestamped workspace snapshots inside
+ * IndexedDB META_STORE (with localStorage fallback) so accidental edits or
+ * imports can always be rolled back 100% offline.
+ */
+export async function listRotatedBackupSnapshots(): Promise<WorkspaceBackupEntry[]> {
+  try {
+    const db = await openIndexedDb();
+    const tx = db.transaction(META_STORE, 'readonly');
+    const list = await idbReq<WorkspaceBackupEntry[] | undefined>(
+      tx.objectStore(META_STORE).get(BACKUP_RING_META_KEY)
+    );
+    if (Array.isArray(list)) {
+      return [...list].sort((a, b) => b.createdAt - a.createdAt);
+    }
+  } catch {
+    // Fall back to localStorage
+  }
+  try {
+    const raw = localStorage.getItem(LS_BACKUP_RING_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return (parsed as WorkspaceBackupEntry[]).sort((a, b) => b.createdAt - a.createdAt);
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+async function persistBackupRing(entries: WorkspaceBackupEntry[]): Promise<void> {
+  const trimmed = entries
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, MAX_ROTATED_BACKUPS);
+  try {
+    const db = await openIndexedDb();
+    const tx = db.transaction(META_STORE, 'readwrite');
+    tx.objectStore(META_STORE).put(trimmed, BACKUP_RING_META_KEY);
+    await txComplete(tx);
+    return;
+  } catch {
+    // Fallback to localStorage (keep up to 3 smaller entries if IDB unavailable)
+  }
+  try {
+    localStorage.setItem(LS_BACKUP_RING_KEY, JSON.stringify(trimmed.slice(0, 3)));
+  } catch {
+    // Storage quota exceeded; ignore silently
+  }
+}
+
+export async function saveRotatedBackupSnapshot(
+  workspace: WorkspaceData,
+  reason: WorkspaceBackupEntry['reason'] = 'auto'
+): Promise<WorkspaceBackupEntry> {
+  const payloadJson = JSON.stringify(workspace);
+  const livePageCount = Object.values(workspace.pages).filter((p) => p.trashedAt === null).length;
+  const entry: WorkspaceBackupEntry = {
+    id: `bak-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: Date.now(),
+    reason,
+    pageCount: livePageCount,
+    databaseCount: Object.keys(workspace.databases).length,
+    workspaceName: workspace.workspaceName || 'Folio Workspace',
+    sizeBytes: payloadJson.length,
+    payloadJson,
+  };
+
+  const existing = await listRotatedBackupSnapshots();
+  await persistBackupRing([entry, ...existing]);
+  return entry;
+}
+
+export async function deleteRotatedBackupSnapshot(backupId: string): Promise<WorkspaceBackupEntry[]> {
+  const existing = await listRotatedBackupSnapshots();
+  const next = existing.filter((entry) => entry.id !== backupId);
+  await persistBackupRing(next);
+  return next;
 }
